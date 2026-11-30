@@ -436,6 +436,12 @@
       "module": "extensions_built_in.diffusion_models.minimax_h3",
       "className": "MinimaxH3ImageModel",
       "optionalDependencies": []
+    },
+    {
+      "arch": "sensenova_u16",
+      "module": "extensions_built_in.diffusion_models.sensenova",
+      "className": "SenseNovaModel",
+      "optionalDependencies": []
     }
   ],
   "choices": [
@@ -4334,6 +4340,54 @@
       },
       "offloading": {
         "layers": false
+      }
+    },
+    {
+      "name": "sensenova_u16",
+      "arch": "sensenova_u16",
+      "label": "SenseNova-U1.6-8B-MoT",
+      "group": "image",
+      "isVideoModel": false,
+      "additionalSections": [
+        "datasets.multi_control_paths",
+        "sample.multi_ctrl_imgs",
+        "model.layer_offloading",
+        "model.low_vram"
+      ],
+      "disableSections": [
+        "network.conv",
+        "train.unload_text_encoder"
+      ],
+      "allowedNetworkTypes": [],
+      "controls": [],
+      "tasks": [
+        "train",
+        "generate"
+      ],
+      "deviceBackends": [
+        "cuda",
+        "mps"
+      ],
+      "precisions": [
+        "bf16",
+        "bfloat16",
+        "fp16",
+        "float16",
+        "fp32",
+        "float32"
+      ],
+      "outputType": "image",
+      "dimensions": {
+        "minimum": 32,
+        "maximum": 32768
+      },
+      "frames": {
+        "minimum": 1,
+        "maximum": 100000,
+        "multipleAfterFirst": 1
+      },
+      "offloading": {
+        "layers": true
       }
     }
   ],

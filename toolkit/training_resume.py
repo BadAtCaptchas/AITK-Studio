@@ -91,8 +91,8 @@ def _dataset_identity(dataset):
     digest.update(json.dumps(_signature_value(getattr(dataset, 'caption_dict', None)), sort_keys=True).encode())
     files = getattr(dataset, 'file_list', None)
     if files is not None:
-        for item in files:
-            path = str(item.path)
+        paths = files.iter_paths() if hasattr(files, 'iter_paths') else (str(item.path) for item in files)
+        for path in paths:
             digest.update(path.encode())
             for source in (path, os.path.splitext(path)[0] + '.' + str(getattr(config, 'caption_ext', 'txt')).lstrip('.')):
                 try:
@@ -134,6 +134,7 @@ class ResumableDataIterator:
             if not isinstance(saved_datasets, list) or len(saved_datasets) != len(self.datasets):
                 raise ValueError('Dataset topology changed since the checkpoint')
             mutations = []
+            packed_crops = []
             dataset_lengths = []
             for dataset, saved in zip(self.datasets, saved_datasets):
                 if not isinstance(saved, dict):
@@ -150,11 +151,16 @@ class ResumableDataIterator:
                 if crops is not None:
                     if not isinstance(crops, list) or len(crops) != len(dataset.file_list):
                         raise ValueError('Invalid saved dataset crop geometry')
-                    for item, geometry in zip(dataset.file_list, crops):
-                        if not isinstance(geometry, dict) or any(key not in _CROP_FIELDS or type(value) is not int or value < 0 for key, value in geometry.items()):
+                    files = dataset.file_list
+                    for index, geometry in enumerate(crops):
+                        if not isinstance(geometry, dict) or any(key not in _CROP_FIELDS or type(value) is not int or not 0 <= value < 2**63 for key, value in geometry.items()):
                             raise ValueError('Invalid saved dataset crop geometry')
-                        for key, value in geometry.items():
-                            mutations.append((item, key, value))
+                        if hasattr(files, 'set_geometry'):
+                            packed_crops.append((files, index, geometry))
+                        else:
+                            item = files[index]
+                            for key, value in geometry.items():
+                                mutations.append((item, key, value))
                 bucket_indices = saved.get('buckets')
                 if bucket_indices is not None:
                     if not isinstance(bucket_indices, dict) or set(bucket_indices) != set(dataset.buckets):
@@ -177,6 +183,8 @@ class ResumableDataIterator:
             flattened = [index for batch in self.indices for index in batch] if loader.batch_sampler is not None else self.indices
             if any(type(index) is not int or not 0 <= index < sum(dataset_lengths) for index in flattened):
                 raise ValueError('Invalid saved data order')
+            for files, index, geometry in packed_crops:
+                files.set_geometry(index, geometry)
             for target, key, value in mutations:
                 setattr(target, key, value)
             if hasattr(loader.dataset, 'cumulative_sizes'):
@@ -202,11 +210,17 @@ class ResumableDataIterator:
         return batch
 
     def state_dict(self):
+        def crops(files):
+            if files is None:
+                return None
+            if hasattr(files, 'geometry'):
+                return [files.geometry(index) for index in range(len(files))]
+            return [{key: getattr(item, key) for key in _CROP_FIELDS if hasattr(item, key)} for item in files]
+
         return {'identities': self.identities, 'indices': self.indices, 'position': self.position,
                 'datasets': [{'epoch_num': getattr(dataset, 'epoch_num', None),
                               'batch_indices': copy.deepcopy(getattr(dataset, 'batch_indices', None)),
-                              'crops': [{key: getattr(item, key) for key in _CROP_FIELDS if hasattr(item, key)}
-                                        for item in dataset.file_list] if hasattr(dataset, 'file_list') else None,
+                              'crops': crops(getattr(dataset, 'file_list', None)),
                               'buckets': {key: list(bucket.file_list_idx) for key, bucket in dataset.buckets.items()}
                                          if hasattr(dataset, 'buckets') else None}
                              for dataset in self.datasets]}

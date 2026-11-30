@@ -68,6 +68,29 @@ def print_once(msg):
         printed_messages.append(msg)
 
 
+def read_plain_image_size(path, fast_image_size):
+    if fast_image_size:
+        try:
+            return image_utils.get_image_size(path)
+        except image_utils.UnknownImageFormat:
+            print_once("Warning: Some images in the dataset cannot be fast read. This process is faster for png, jpeg")
+    with image_utils.open_static_image(path) as image:
+        return image.size
+
+
+def get_plain_image_size(path, signature, cache, key, fast_image_size):
+    oriented_signature = f"{signature}:oriented-size-v1"
+    row = cache.get(key)
+    if (
+        isinstance(row, (list, tuple)) and len(row) == 3 and row[2] == oriented_signature
+        and FileItemDTO._is_valid_dimension(row[0]) and FileItemDTO._is_valid_dimension(row[1])
+    ):
+        return row[0], row[1]
+    w, h = read_plain_image_size(path, fast_image_size)
+    cache[key] = (w, h, oriented_signature)
+    return w, h
+
+
 class FileItemDTO(
     LatentCachingFileItemDTOMixin,
     TextEmbeddingFileItemDTOMixin,
@@ -177,7 +200,12 @@ class FileItemDTO(
                 and db_entry[2] == file_signature
             ):
                 use_db_entry = True
-        if self.is_encrypted:
+        plain_image_size = kwargs.get("plain_image_size")
+        if plain_image_size is not None:
+            if self.is_encrypted or self.is_layered or self.is_video or self.is_audio_model:
+                raise ValueError("Precomputed dimensions are only valid for plain still images")
+            w, h = plain_image_size
+        elif self.is_encrypted:
             if self.is_audio_model:
                 w = int(self.encrypted_item.durationMs or 0)
                 h = 1
@@ -222,20 +250,7 @@ class FileItemDTO(
             video.release()
             size_database[file_key] = (width, height, file_signature)
         else:
-            if self.dataset_config.fast_image_size:
-                # Header-only sizing honors JPEG, PNG and WebP EXIF orientation.
-                try:
-                    w, h = image_utils.get_image_size(self.path)
-                except image_utils.UnknownImageFormat:
-                    print_once(
-                        f"Warning: Some images in the dataset cannot be fast read. "
-                        + f"This process is faster for png, jpeg"
-                    )
-                    img = image_utils.open_static_image(self.path)
-                    w, h = img.size
-            else:
-                img = image_utils.open_static_image(self.path)
-                w, h = img.size
+            w, h = read_plain_image_size(self.path, self.dataset_config.fast_image_size)
             size_database[file_key] = (w, h, file_signature)
         self.width: int = w
         self.height: int = h

@@ -887,6 +887,25 @@ class OstrisModelMixin:
         has no comfy format); False forces a dequantized save. dtype, when
         given, casts the floating point (non-quantized) tensors."""
         from safetensors.torch import save_file
+        state_dict = self.aitk_export_state_dict(dtype=dtype, quantized=quantized)
+
+        parent = os.path.dirname(output_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        save_file(state_dict, output_path, metadata=metadata)
+        del state_dict
+        flush()
+
+    @torch.no_grad()
+    def aitk_export_state_dict(
+        self,
+        dtype: Optional[torch.dtype] = None,
+        quantized: Optional[bool] = None,
+    ) -> Dict[str, torch.Tensor]:
+        """Export checkpoint tensors with the same safeguards as save_model.
+
+        Allows composite models to combine components into a single checkpoint.
+        """
         from toolkit.util.quantize import dequantize_if_quantized
 
         q_entries: Dict[str, torch.Tensor] = {}
@@ -924,12 +943,7 @@ class OstrisModelMixin:
             normalized[clean_key] = value
         state_dict = self.convert_state_dict_on_save(normalized)
 
-        parent = os.path.dirname(output_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        save_file(state_dict, output_path, metadata=metadata)
-        del state_dict
-        flush()
+        return state_dict
 
     # ------------------------------------------------------------------
     # quantization

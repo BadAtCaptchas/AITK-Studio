@@ -14,7 +14,7 @@ The control plane retains SQLite/MongoDB and the single global workspace. Schema
 
 A versioned RuntimeRecord provides compare-and-swap storage for attempts, operations, reservations, sessions and synchronization cursors. Values are bounded JSON and validated by each domain. SQLite uses conditional updates and MongoDB uses atomic single-document operations. Separate stores use explicit key namespaces and never expose their contents through settings APIs.
 
-Remote operations persist safe phase/identity information before acknowledging a command. Supplied ephemeral dataset keys remain in memory: after restart these operations wait for keys again. Durable encrypted resume continues to require the existing explicit opt-in and wrapping secret. Remote mutations use stable idempotency identities and reconciliation before retrying an uncertain result.
+Remote operations persist safe phase/identity information before acknowledging a command. Remote mutations use stable idempotency identities and reconciliation before retrying an uncertain result. Legacy encrypted datasets require explicit plain-copy migration before training.
 
 ## Upgrade and rollback
 

@@ -14,6 +14,8 @@ Browse the model integrations included in AITK Studio. Available training modes 
 
 ## Image
 
+- [Comfy-Org/SenseNova-U1](https://huggingface.co/Comfy-Org/SenseNova-U1) (`sensenova_u16`: SenseNova U1.6 text-to-image and reference-image editing, with a ConvRot8 preset. Model registration, small CPU fixtures, and checkpoint mapping are validated; full-size GPU training and generation are not yet verified in Studio).
+
 - [Comfy-Org/Ming-Image](https://huggingface.co/Comfy-Org/Ming-Image) (`ming_image`: Design with quantized text encoding, a training adapter, one reference image, RGB/RGBA output, and a dynamic resolution-dependent schedule; [implementation choices and validation](ming-image.md)).
 
 - [black-forest-labs/FLUX.1-dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) (FLUX.1)

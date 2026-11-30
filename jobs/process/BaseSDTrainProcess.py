@@ -110,32 +110,12 @@ from toolkit.util.get_model import get_model_class
 from toolkit.basic import flush
 
 
-def prepare_encrypted_dataset_cache_policy(train_config, dataset_configs):
-    """Keep encrypted captions live before cache flags select device presets.
-
-    The loader also enforces these restrictions, but waiting until loader
-    construction leaves the trainer believing it can unload the text encoder.
-    A run containing encrypted data therefore uses live conditioning throughout.
-    """
-    encrypted = []
+def validate_plain_training_datasets(dataset_configs):
+    """Reject retired encrypted training before choosing device/cache policies."""
     for dataset in dataset_configs:
         source = dataset.dataset_path or dataset.folder_path
         if dataset.encrypted or (source and is_encrypted_dataset_path(source)):
-            encrypted.append(dataset)
-    if not encrypted:
-        return
-    if any(dataset.type == 'layered_image' for dataset in encrypted):
-        raise ValueError('Grouped layered-image datasets do not support encrypted storage yet')
-    for dataset in encrypted:
-        dataset.encrypted = True
-        dataset.cache_latents = False
-        dataset.cache_latents_to_disk = False
-        dataset.cache_clip_vision_to_disk = False
-    for dataset in dataset_configs:
-        dataset.cache_text_embeddings = False
-    train_config.cache_text_embeddings = False
-    train_config.unload_text_encoder = False
-    print_acc('Encrypted datasets use live conditioning and keep the text encoder available')
+            raise ValueError('ENCRYPTED_DATASET_MIGRATION_REQUIRED: decrypt this dataset to a plain copy in Studio before training')
 
 
 class BaseSDTrainProcess(BaseTrainProcess):
@@ -303,7 +283,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     self.datasets.append(dataset)
                 self.dataset_configs.append(dataset)
 
-        prepare_encrypted_dataset_cache_policy(self.train_config, self.dataset_configs)
+        validate_plain_training_datasets(self.dataset_configs)
         self.is_latents_cached = all(
             dataset.cache_latents or dataset.cache_latents_to_disk for dataset in self.dataset_configs
         )

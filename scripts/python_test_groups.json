@@ -198,6 +198,9 @@
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
     },
+    "testing.test_lazy_image_loader": {
+      "group": "runtime"
+    },
     "testing.test_latent_cache_reuse": {
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
@@ -523,6 +526,9 @@
     "tests.test_model_preset_registry": {
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
+    },
+    "tests.test_sensenova": {
+      "group": "runtime"
     },
     "tests.test_model_registry": {
       "group": "lightweight"

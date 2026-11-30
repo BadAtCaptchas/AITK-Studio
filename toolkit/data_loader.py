@@ -6,6 +6,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import List, TYPE_CHECKING
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -20,7 +21,10 @@ from toolkit import image_utils
 from toolkit.buckets import get_bucket_for_image_size, BucketResolution
 from toolkit.config_modules import DatasetConfig, preprocess_dataset_raw_config
 from toolkit.dataloader_mixins import CaptionMixin, BucketsMixin, LatentCachingMixin, Augments, CLIPCachingMixin, ControlCachingMixin, TextEmbeddingCachingMixin
-from toolkit.data_transfer_object.data_loader import FileItemDTO, DataLoaderBatchDTO
+from toolkit.data_transfer_object.data_loader import FileItemDTO, DataLoaderBatchDTO, get_plain_image_size
+from toolkit.basic import get_quick_signature_string
+from toolkit.lazy_file_list import LazyImageFileList
+from toolkit.size_database import SizeDatabase
 from toolkit.print import print_acc
 from toolkit.text_embedding_cache import job_text_embedding_cache
 from toolkit.accelerator import get_accelerator
@@ -392,6 +396,7 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
             dataset_config: 'DatasetConfig',
             batch_size=1,
             sd: 'StableDiffusion' = None,
+            allow_lazy: bool = True,
     ):
         source_path = dataset_config.dataset_path or dataset_config.folder_path
         if dataset_config.encrypted or (source_path and is_encrypted_dataset_path(source_path)):
@@ -503,24 +508,7 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
             dataset_folder = os.path.dirname(dataset_folder)
         
         dataset_size_file = os.path.join(dataset_folder, '.aitk_size.json')
-        dataloader_version = "0.1.2"
-        if os.path.exists(dataset_size_file):
-            try:
-                with open(dataset_size_file, 'r') as f:
-                    self.size_database = json.load(f)
-                
-                if "__version__" not in self.size_database or self.size_database["__version__"] != dataloader_version:
-                    print_acc("Upgrading size database to new version")
-                    # old version, delete and recreate
-                    self.size_database = {}
-            except Exception as e:
-                print_acc(f"Error loading size database: {dataset_size_file}")
-                print_acc(e)
-                self.size_database = {}
-        else:
-            self.size_database = {}
-        
-        self.size_database["__version__"] = dataloader_version
+        size_database = SizeDatabase.load(dataset_size_file)
 
         # cache keys come from the model so a model can invalidate them on its own kwargs
         latent_space_version = self.sd.get_latent_space_version() if self.sd is not None else "sd1"
@@ -534,46 +522,75 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
                 temporal_compression = self.sd.unet.config.temporal_compression_ratio
         
         text_embedding_cache = job_text_embedding_cache(self.sd) if self.dataset_config.cache_text_embeddings else None
-        bad_count = 0
-        for file in tqdm(file_list):
+        item_kwargs = dict(
+            dataset_config=dataset_config,
+            dataloader_transforms=self.transform,
+            dataset_root=dataset_folder,
+            encode_control_in_text_embeddings=self.sd.encode_control_in_text_embeddings if self.sd else False,
+            text_embedding_space_version=text_embedding_space_version,
+            text_embedding_uses_target_size=getattr(self.sd, 'text_embedding_uses_target_size', False),
+            te_padding_side=self.sd.te_padding_side if self.sd else "right",
+            latent_space_version=latent_space_version,
+            temporal_compression=temporal_compression,
+            sample_rate=self.sd.sample_rate if (self.is_audio_model or self.is_multimodal_llm) and self.sd is not None else 48000,
+        )
+        # The first packed path is limited to still images with no per-item
+        # setup state. Unported cache/conditioning, media and pooled paths
+        # retain their existing item lifecycle.
+        use_lazy = allow_lazy and not any((
+            self.is_layered, self.is_video, self.is_audio_model,
+            self.is_multimodal_llm, self.caption_dict is not None,
+            self.is_caching_latents, self.is_caching_clip_vision_to_disk,
+            dataset_config.cache_text_embeddings, dataset_config.cache_tensors_to_disk,
+            self.is_generating_controls, dataset_config.poi is not None,
+            dataset_config.control_path, dataset_config.control_from_same_folder,
+            dataset_config.clip_image_path, dataset_config.clip_image_from_same_folder,
+            dataset_config.inpaint_path, dataset_config.mask_path,
+            dataset_config.unconditional_path, dataset_config.alpha_mask,
+            dataset_config.augmentations, dataset_config.augments,
+        ))
+        paths, dimensions = [], []
+        for file_path in tqdm(file_list):
             try:
-                file_path = file
+                if use_lazy:
+                    signature = get_quick_signature_string(file_path)
+                    if signature is None:
+                        raise ValueError(f"Could not get file signature for {file_path}")
+                    key = file_path.replace(dataset_folder, "")
+                    size = get_plain_image_size(file_path, signature, size_database, key, dataset_config.fast_image_size)
+                    paths.append(file_path)
+                    dimensions.append(size)
+                    continue
                 file_item = FileItemDTO(
                     sd=self.sd,
                     path=file_path,
                     layered_sample=self.layered_samples.get(file_path) if self.is_layered else None,
                     is_audio_model=self.is_audio_model or (self.is_multimodal_llm and file_path.lower().endswith(tuple(audio_extensions))),
-                    dataset_config=dataset_config,
-                    dataloader_transforms=self.transform,
-                    size_database=self.size_database,
-                    dataset_root=dataset_folder,
-                    encode_control_in_text_embeddings=self.sd.encode_control_in_text_embeddings if self.sd else False,
-                    text_embedding_space_version=text_embedding_space_version,
-                    text_embedding_uses_target_size=getattr(self.sd, 'text_embedding_uses_target_size', False),
-                    te_padding_side=self.sd.te_padding_side if self.sd else "right",
-                    latent_space_version=latent_space_version,
-                    temporal_compression=temporal_compression,
-                    sample_rate=self.sd.sample_rate if (self.is_audio_model or self.is_multimodal_llm) and self.sd is not None else 48000,
+                    size_database=size_database,
+                    **item_kwargs,
                 )
                 file_item._cpu_text_embedding_cache = text_embedding_cache
                 self.file_list.append(file_item)
-            except Exception as e:
-                if self.is_layered:
-                    raise
-                if isinstance(e, (image_utils.UnsupportedAnimatedImageError, image_utils.JpegXLSupportError)):
+            except Exception as error:
+                if self.is_layered or isinstance(error, (image_utils.UnsupportedAnimatedImageError, image_utils.JpegXLSupportError)):
                     raise
                 print_acc(traceback.format_exc())
-                if self.is_video:
-                    print_acc(f"Error processing video: {file}")
-                else:
-                    print_acc(f"Error processing image: {file}")
-                print_acc(e)
-                bad_count += 1
+                print_acc(f"Error processing {'video' if self.is_video else 'image'}: {file_path}")
+                print_acc(error)
 
-        # save the size database
-        with open(dataset_size_file, 'w') as f:
-            json.dump(self.size_database, f)
-        
+        size_database.save(dataset_size_file)
+        if use_lazy:
+            assert paths, f"no images found in {self.dataset_path}"
+            print_acc(f"  -  Found {len(paths)} images")
+            item_kwargs["sd"] = SimpleNamespace(
+                use_raw_control_images=getattr(self.sd, "use_raw_control_images", False),
+                preserve_image_alpha=getattr(self.sd, "preserve_image_alpha", False),
+                load_rgba=getattr(self.sd, "load_rgba", False),
+            )
+            self.file_list = LazyImageFileList(paths, dimensions, item_kwargs, self.dataset_config)
+            self.setup_epoch()
+            return
+
         if self.is_video:
             video_count = sum(1 for item in self.file_list if item.is_video)
             image_count = len(self.file_list) - video_count
@@ -656,11 +673,12 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
         return random.randint(0, len(self.file_list) - 1)
 
     def _get_single_item(self, index, _attempts=0) -> 'FileItemDTO':
-        file_item: 'FileItemDTO' = copy.deepcopy(self.file_list[index])
         try:
+            item = self.file_list[index]
+            file_item = item if isinstance(self.file_list, LazyImageFileList) else copy.deepcopy(item)
             file_item.load_and_process_image(file_item.dataloader_transforms or self.transform)
         except Exception as e:
-            print(f"Error loading image, skipping and loading a different one: {file_item.path} ({e})")
+            print(f"Error loading image, skipping and loading a different one at index {index}: {e}")
             if _attempts >= 10:
                 raise
             new_index = self._get_replacement_index(index)
@@ -747,7 +765,7 @@ def get_dataloader_from_datasets(
         if config.type in ('image', 'layered_image'):
             # dataset level batch_size overrides the train config batch_size when set
             dataset_batch_size = config.batch_size if config.batch_size is not None else batch_size
-            dataset = AiToolkitDataset(config, batch_size=dataset_batch_size, sd=sd)
+            dataset = AiToolkitDataset(config, batch_size=dataset_batch_size, sd=sd, allow_lazy=not pool_datasets)
             datasets.append(dataset)
             if config.buckets:
                 has_buckets = True

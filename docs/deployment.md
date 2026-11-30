@@ -136,7 +136,7 @@ The UI can control remote AITK Studio worker instances. Each worker runs the sam
 
 Remote workers are authoritative after upload. The central UI mirrors status, step, speed, config, and error text from the worker. Base model files are not bundled; they must exist on the worker or the import will report warnings.
 
-Encrypted dataset bundles include only ciphertext dataset folders. Starting an encrypted job on a remote worker requires supplying the dataset secret at start time unless durable encrypted resume was enabled for that job. YubiKey-protected encrypted datasets use the same central unlock path: the browser connected to the central UI prompts for the USB security key, unwraps the dataset key, and the central server forwards only the ephemeral dataset key to the HTTPS worker start request. Remote workers do not need a YubiKey, USB access, or a native FIDO helper. Remote encrypted starts require an `https://` worker URL unless `AITK_ALLOW_INSECURE_REMOTE_ENCRYPTED_DATASETS=1` is set explicitly.
+Direct training on legacy encrypted datasets is retired. Migrate to a separate plain dataset before dispatch; this does not change HTTPS or remote worker authentication requirements.
 
 Optional managed `cloudflared` support is configured with environment variables on any instance you want to expose through Cloudflare Tunnel:
 

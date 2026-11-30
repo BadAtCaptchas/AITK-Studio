@@ -278,8 +278,8 @@ class BucketsMixin:
         bucket_tolerance = config.bucket_tolerance
         file_list: List['FileItemDTO'] = self.file_list
 
-        # for file_item in enumerate(file_list):
-        for idx, file_item in enumerate(file_list):
+        items = file_list.bucket_items() if hasattr(file_list, 'bucket_items') else file_list
+        for idx, file_item in enumerate(items):
             file_item: 'FileItemDTO' = file_item
             item_config = file_item.dataset_config
             resolution = item_config.resolution

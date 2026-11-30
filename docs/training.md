@@ -33,7 +33,9 @@ See [checkpoint recovery and resume](checkpoint-recovery.md) for corrupt-checkpo
 
 Each dataset accepts `batch_load_threads` in YAML. The default `1` (also `0`) loads samples serially. Set it to `2` or higher to decode and resize samples concurrently within a bucketed batch; the worker count is capped at that batch's item count. Unbucketed loading and single-item batches stay serial. Workers shut down after each batch, including on errors, and returned sample order is preserved.
 
-This setting is separate from DataLoader `num_workers`. Start with a small value: additional threads can increase peak memory and change random augmentation ordering. Existing dataset grouping, encrypted-data handling and layered dataset support are unchanged; upstream dataset pooling is not enabled.
+This setting is separate from DataLoader `num_workers`. Start with a small value: additional threads can increase peak memory and change random augmentation ordering. Existing dataset grouping and layered dataset behavior are unchanged.
+
+Uncached plain still-image folders without per-item controls or preprocessing use compact records and construct training items on demand. Pooled sources, layered images, video/audio, JSON manifests, and datasets with per-item caching or preprocessing retain the existing loader path. The size cache remains JSON and is only rewritten when its contents change; the update does not delete older dataset files.
 
 ## LoRA Watermarking
 

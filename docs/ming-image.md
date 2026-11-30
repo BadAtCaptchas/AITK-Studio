@@ -86,11 +86,7 @@ and [ORA stacking rules](https://www.openraster.org/baseline/layer-stack-spec.ht
 Imports are sequential, staged, validated and published as complete samples.
 Limits are 512 MiB/document, 32 megapixels, 256 source nodes, 32 exported targets,
 and five minutes per conversion. Additional archive expansion, nesting and decoded
-pixel limits prevent compressed documents from exhausting memory. Grouped encrypted
-datasets are currently rejected. Ordinary Design image training retains the
-existing encrypted dataset support: plaintext caches are disabled and the frozen
-conditioner remains available for live encoding. That mode differs from the
-measured cached profile above.
+pixel limits prevent compressed documents from exhausting memory. Legacy encrypted datasets are not supported for training; migrate to a separate plain dataset first.
 
 Each imported document appears once in Studio with a layer-count badge and ordered
 previews. Edit the document caption and optional layer captions. Source names are

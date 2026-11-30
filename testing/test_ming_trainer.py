@@ -11,7 +11,7 @@ from PIL import Image
 import torch
 
 from extensions_built_in.sd_trainer.SDTrainer import SDTrainer
-from jobs.process.BaseSDTrainProcess import prepare_encrypted_dataset_cache_policy
+from jobs.process.BaseSDTrainProcess import validate_plain_training_datasets
 from testing.test_ming_components import tiny_model
 from testing.test_ming_integration import adapter, network
 from toolkit.advanced_prompt_embeds import AdvancedPromptEmbeds
@@ -114,30 +114,27 @@ class MingTrainerTests(unittest.TestCase):
                 trainer.sample(0, is_first=True)
             self.assertIs(holder.sample_prompts_cache, regular_cache)
 
-    def test_encrypted_policy_prevents_plaintext_cache_and_encoder_unload(self):
+    def test_retired_encrypted_training_fails_before_mutating_config(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             encrypted = root / 'encrypted'
             encrypted.mkdir()
             marker = encrypted / '.aitk_encrypted_dataset.json'
             marker.write_text('{}')
-            train = TrainConfig(cache_text_embeddings=True, unload_text_encoder=True)
-            private = DatasetConfig(folder_path=str(encrypted), cache_text_embeddings=True,
-                cache_latents=True, cache_latents_to_disk=True, cache_clip_vision_to_disk=True)
             plain = DatasetConfig(folder_path=str(root / 'plain'), cache_text_embeddings=True,
                 cache_latents_to_disk=True)
-            prepare_encrypted_dataset_cache_policy(train, [private, plain])
-            self.assertTrue(private.encrypted)
-            for setting in ('cache_text_embeddings', 'cache_latents', 'cache_latents_to_disk', 'cache_clip_vision_to_disk'):
-                self.assertFalse(getattr(private, setting))
-            self.assertFalse(plain.cache_text_embeddings)
-            self.assertTrue(plain.cache_latents_to_disk)
-            self.assertFalse(train.cache_text_embeddings)
-            self.assertFalse(train.unload_text_encoder)
+            validate_plain_training_datasets([plain])
+            for private in (
+                DatasetConfig(folder_path=str(encrypted / 'nested'), cache_text_embeddings=True),
+                DatasetConfig(type='layered_image', folder_path=str(encrypted), cache_text_embeddings=True),
+                DatasetConfig(folder_path=str(root / 'plain'), encrypted=True, cache_text_embeddings=True),
+            ):
+                with self.assertRaisesRegex(ValueError, 'ENCRYPTED_DATASET_MIGRATION_REQUIRED'):
+                    validate_plain_training_datasets([private, plain])
+                self.assertTrue(private.cache_text_embeddings)
+                self.assertTrue(plain.cache_text_embeddings)
+                self.assertTrue(plain.cache_latents_to_disk)
             self.assertEqual([path for path in root.rglob('*') if path.is_file()], [marker])
-            grouped = DatasetConfig(type='layered_image', folder_path=str(encrypted))
-            with self.assertRaisesRegex(ValueError, 'Grouped layered-image'):
-                prepare_encrypted_dataset_cache_policy(train, [grouped])
 
     def test_design_validation_preserves_alpha_and_runs_after_encoder_unload(self):
         with tempfile.TemporaryDirectory() as directory:

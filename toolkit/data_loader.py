@@ -777,11 +777,18 @@ def get_dataloader_from_datasets(
     if pool_datasets:
         ordinary = [dataset for dataset in datasets if not dataset.is_layered and not dataset.dataset_config.is_reg]
         if len(ordinary) > 1:
-            if len({dataset.batch_size for dataset in ordinary}) != 1:
-                raise ValueError('pool_datasets requires the same batch size for pooled sources')
             if not all(dataset.dataset_config.buckets for dataset in ordinary):
                 raise ValueError('pool_datasets requires buckets on pooled sources')
-            datasets = [PooledDataset(ordinary)] + [dataset for dataset in datasets if dataset not in ordinary]
+            # Batches are formed inside each dataset, so group by the effective
+            # batch size without mixing source cache or caption lifecycles.
+            sources_by_batch_size = {}
+            for dataset in ordinary:
+                sources_by_batch_size.setdefault(dataset.batch_size, []).append(dataset)
+            pools = [
+                PooledDataset(sources) if len(sources) > 1 else sources[0]
+                for sources in sources_by_batch_size.values()
+            ]
+            datasets = pools + [dataset for dataset in datasets if dataset not in ordinary]
     concatenated_dataset = ConcatDataset(datasets)
 
     # todo build scheduler that can get buckets from all datasets that match

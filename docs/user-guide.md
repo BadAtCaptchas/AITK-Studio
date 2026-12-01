@@ -31,6 +31,8 @@ You can add the word `[trigger]` in the caption file and if you have `trigger_wo
 replaced.
 
 Images are never upscaled but they are downscaled and placed in buckets for batching. **You do not need to crop/resize your images**.
+
+**Pool compatible datasets** groups eligible bucketed sources by their effective batch size. Sources with different batch sizes never share a batch; regularization and layered-image sources stay separate. Pooled buckets still require approximate rather than exact resume.
 The loader will automatically resize them and can handle varying aspect ratios.
 
 ### Root auto-caption prompt

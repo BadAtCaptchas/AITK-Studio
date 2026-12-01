@@ -121,8 +121,9 @@ class LatentCacheReuseTest(unittest.TestCase):
         pool.setup_epoch()
         self.assertEqual(len(pool.file_list), 2)
         configs[1].batch_size = 1
-        with self.assertRaisesRegex(ValueError, 'same batch size'):
-            get_dataloader_from_datasets(configs[:2], sd=FakeSD(), pool_datasets=True)
+        separate = get_dataloader_from_datasets(configs[:2], sd=FakeSD(), pool_datasets=True)
+        self.assertEqual([source.batch_size for source in separate.dataset.datasets], [2, 1])
+        self.assertFalse(any(isinstance(source, PooledDataset) for source in separate.dataset.datasets))
 
     def test_pooling_keeps_cached_crop_geometry_stable(self):
         sources = []

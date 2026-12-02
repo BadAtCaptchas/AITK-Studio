@@ -2,8 +2,7 @@
   "version": 1,
   "suites": {
     "testing.test_adafactor_optimizer": {
-      "group": "manual",
-      "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
+      "group": "runtime"
     },
     "testing.test_adapter_checkpoint_roundtrip": {
       "group": "runtime"

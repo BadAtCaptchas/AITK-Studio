@@ -40,6 +40,9 @@ class Adafactor(torch.optim.Optimizer):
             If True, time-dependent learning rate is computed instead of external learning rate
         warmup_init (`bool`, *optional*, defaults to `False`):
             Time-dependent learning rate computation depends on whether warm-up initialization is being used
+        chunk_size (`int`, *optional*, defaults to `0`):
+            Opt-in maximum elements per row tile for supported 2D factored updates.
+            Zero disables chunking. Weights are only updated in step(), never during backward.
 
     This implementation handles low-precision (FP16, bfloat) values, but we have not thoroughly tested.
 
@@ -110,7 +113,14 @@ class Adafactor(torch.optim.Optimizer):
         paramiter_swapping_factor=0.1,
         stochastic_accumulation=True,
         stochastic_rounding=True,
+        chunk_size=0,
+        fused=False,
     ):
+        if fused:
+            raise ValueError("Adafactor fused backward updates bypass Studio's gradient checks and recovery")
+        if type(chunk_size) is not int or chunk_size < 0:
+            raise ValueError("Adafactor chunk_size must be a nonnegative integer (0 disables chunking)")
+        self.chunk_size = chunk_size
         self.stochastic_rounding = stochastic_rounding
         if lr is not None and relative_step:
             raise ValueError(
@@ -173,6 +183,19 @@ class Adafactor(torch.optim.Optimizer):
         result = super().load_state_dict(state_dict)
         self._normalize_param_groups()
         self.base_lrs = self._get_base_lrs()
+        if self.chunk_size:
+            # torch.optim casts floating state to the parameter dtype on load.
+            # Restore the small factored state from the uncast checkpoint before
+            # a low-precision tiled step, without changing the checkpoint schema.
+            for group, saved_group in zip(self.param_groups, state_dict["param_groups"]):
+                for p, key in zip(group["params"], saved_group["params"]):
+                    if p.dtype == torch.float32 or not self._can_chunk_parameter(p, group):
+                        continue
+                    saved = state_dict["state"].get(key, {})
+                    for name, shape in (("exp_avg_sq_row", (p.shape[0],)),
+                                        ("exp_avg_sq_col", (p.shape[1],)), ("RMS", ())):
+                        if self._has_tensor(saved, name, shape):
+                            self.state[p][name] = saved[name].to(device=p.device, dtype=torch.float32, copy=True)
         return result
 
     @staticmethod
@@ -184,8 +207,8 @@ class Adafactor(torch.optim.Optimizer):
     def _state_zeros(grad, shape):
         return grad.new_zeros(shape)
 
-    def _ensure_param_state(self, state, grad, factored, use_first_moment):
-        grad_shape = grad.shape
+    def _ensure_param_state(self, state, grad, factored, use_first_moment, grad_shape=None):
+        grad_shape = grad.shape if grad_shape is None else grad_shape
         state.setdefault("step", 0)
         state.setdefault("RMS", 0)
 
@@ -292,6 +315,87 @@ class Adafactor(torch.optim.Optimizer):
             lrs = self.base_lrs  # if called before stepping
         return lrs
 
+    def _can_chunk_parameter(self, p, group):
+        return (
+            self.chunk_size > 0 and group["beta1"] is None
+            and type(p) in (torch.nn.Parameter, torch.Tensor)
+            and p.ndim == 2 and p.device.type in ("cpu", "cuda")
+            and p.dtype in (torch.float32, torch.bfloat16, torch.float16)
+            and p.layout == torch.strided and p.is_contiguous()
+            and p.numel() > self.chunk_size >= p.shape[1]
+        )
+
+    def _can_chunk(self, p, grad, group):
+        return (
+            self._can_chunk_parameter(p, group)
+            and type(grad) is torch.Tensor and grad.layout == torch.strided and grad.is_contiguous()
+        )
+
+    def _write_weight(self, target, data):
+        if target.dtype == torch.float32:
+            return
+        if self.stochastic_rounding:
+            copy_stochastic(target, data)
+        elif type(target) in (torch.nn.Parameter, torch.Tensor) and target.dtype in (torch.float16, torch.bfloat16):
+            # Casting the FP32 update back is required even without stochastic rounding.
+            target.copy_(data)
+
+    def _step_chunked(self, p, grad, group):
+        # Preserve the same factored moments and matrix-wide clipping as the dense step.
+        # No persistent full-sized FP32 weight, gradient, or update is materialized.
+        rows, cols = p.shape
+        tile_rows = self.chunk_size // cols
+        scale = math.sqrt(p.numel())
+        fp32 = grad.new_empty((), dtype=torch.float32)
+        row_mean = fp32.new_empty(rows)
+        col_mean = fp32.new_zeros(cols)
+        weight_rms = fp32.new_zeros(())
+        eps = group["eps"]
+        if isinstance(eps, (tuple, list)):
+            eps = eps[0]
+
+        for start in range(0, rows, tile_rows):
+            end = min(start + tile_rows, rows)
+            # Combine partial L2 norms in FP32; no FP64 GPU reductions or host sync.
+            weight_rms = torch.hypot(weight_rms, p[start:end].float().norm(2) / scale)
+            sq = torch.square(grad[start:end].float()).add_(eps)
+            row_mean[start:end] = sq.mean(dim=-1)
+            col_mean.add_(sq.mean(dim=0), alpha=(end - start) / rows)
+            del sq
+
+        state = self.state[p]
+        self._ensure_param_state(state, fp32, True, False, grad_shape=p.shape)
+        state["step"] += 1
+        state["RMS"] = weight_rms
+        lr = self._get_lr(group, state)
+        beta2t = 1.0 - math.pow(state["step"], group["decay_rate"])
+        row = state["exp_avg_sq_row"]
+        col = state["exp_avg_sq_col"]
+        row.mul_(beta2t).add_(row_mean, alpha=(1.0 - beta2t))
+        col.mul_(beta2t).add_(col_mean, alpha=(1.0 - beta2t))
+        r_factor = (row / row.mean()).rsqrt_().unsqueeze(-1)
+        c_factor = col.unsqueeze(0).rsqrt()
+
+        update_rms = fp32.new_zeros(())
+        for start in range(0, rows, tile_rows):
+            end = min(start + tile_rows, rows)
+            update = torch.mul(r_factor[start:end], c_factor).mul_(grad[start:end])
+            update_rms = torch.hypot(update_rms, update.norm(2) / scale)
+            del update
+        clip = (update_rms / group["clip_threshold"]).clamp_(min=1.0)
+
+        for start in range(0, rows, tile_rows):
+            end = min(start + tile_rows, rows)
+            update = torch.mul(r_factor[start:end], c_factor).mul_(grad[start:end])
+            update.div_(clip).mul_(lr)
+            target = p[start:end]
+            data = target.float()
+            if group["weight_decay"] != 0:
+                data.add_(data, alpha=(-group["weight_decay"] * lr))
+            data.sub_(update)
+            self._write_weight(target, data)
+            del data, update
+
     @torch.no_grad()
     def step(self, closure=None):
         """
@@ -312,6 +416,9 @@ class Adafactor(torch.optim.Optimizer):
                     continue
 
                 grad = p.grad
+                if self._can_chunk(p, grad, group):
+                    self._step_chunked(p, grad, group)
+                    continue
                 if grad.dtype != torch.float32:
                     grad = grad.to(torch.float32)
                 if grad.is_sparse:
@@ -381,8 +488,6 @@ class Adafactor(torch.optim.Optimizer):
 
                 p_data_fp32.add_(-update)
 
-                if p.dtype != torch.float32 and self.stochastic_rounding:
-                    # apply stochastic rounding
-                    copy_stochastic(p, p_data_fp32)
+                self._write_weight(p, p_data_fp32)
 
         return loss

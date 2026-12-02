@@ -124,6 +124,24 @@ The UI loss graph shows phase boundary markers when phase metrics are present. T
 
 When EMA is enabled, exported checkpoints contain the averaged weights. Keep the complete checkpoint generation, or the matching `optimizer.pt` for legacy saves, to resume from the live training weights, optimizer moments, and EMA history. Resuming with EMA disabled still restores the live weights and optimizer moments from that state.
 
+## Lower-memory Adafactor
+
+In the raw training configuration, set `train.optimizer: adafactor` and add
+`chunk_size: 4194304` under `train.optimizer_params` to try a 4-million-element tile.
+The default is `0` (off). This reduces transient FP32 optimizer buffers for contiguous
+2D FP32, FP16 or BF16 parameters on CPU/CUDA, without a first moment (`beta1: null`).
+Tensors that fit in one tile, rows wider than the tile, quantized tensors and unsupported
+layouts or devices use the normal path. This does not reduce stored gradient memory or
+usually help small LoRA matrices. Chunking makes extra passes and may trade speed for memory.
+
+It preserves the matrix-wide factored moments and update clipping. With stochastic rounding
+disabled, regular FP16/BF16 weights now receive the update via a standard cast. Different reduction
+order and CUDA random draws can cause numerical differences. Keep the setting unchanged
+when resuming; changing it is not an exact continuation. Standard accumulation and gradient
+checks still run before the optimizer step. `fused: true` is not supported. If OOM occurs
+after entering opt-in Adafactor's optimizer step, Studio stops rather than retries an update
+that may have partially applied; restart from the last saved checkpoint.
+
 ## Layer Targeting
 
 To train specific layers with LoRA, you can use the `only_if_contains` network kwargs. For instance, if you want to train only the 2 layers

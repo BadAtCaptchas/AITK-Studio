@@ -762,6 +762,16 @@ class BaseSDTrainProcess(BaseTrainProcess):
     def end_step_hook(self):
         pass
 
+    def _can_retry_training_oom(self, error):
+        if not isinstance(error, torch.cuda.OutOfMemoryError) and "CUDA out of memory" not in str(error):
+            return False
+        if getattr(self, "_chunked_optimizer_update_started", False):
+            raise RuntimeError(
+                "Out of memory after entering the chunked Adafactor optimizer step. "
+                "The update may be partial; restart from the last saved checkpoint."
+            ) from error
+        return True
+
     def _record_training_oom(self, boundary_index, boundary_steps):
         """Reset uncommitted accumulation state and record an OOM retry."""
         # The failed attempt may have produced partial gradients.  They are
@@ -2240,6 +2250,14 @@ class BaseSDTrainProcess(BaseTrainProcess):
             if 'initial_lr' in group:
                 group['initial_lr'] = group['lr']
 
+    def _guard_chunked_optimizer_step(self, optimizer, optimizer_type):
+        if optimizer_type == "adafactor" and getattr(optimizer, "chunk_size", 0):
+            def mark_update_started(_optimizer, _args, _kwargs):
+                # Mark the actual step, even when Accelerate wraps the optimizer.
+                self._chunked_optimizer_update_started = True
+
+            optimizer.register_step_pre_hook(mark_update_started)
+
     def setup_optimizer(self, load_existing_state=True):
         optimizer_type = self.train_config.optimizer.lower()
         self.sync_phase_param_group_lrs()
@@ -2249,6 +2267,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
         optimizer = get_optimizer(self.params, optimizer_type, learning_rate=self.train_config.lr,
                                   optimizer_params=self.train_config.optimizer_params)
         self.optimizer = optimizer
+        self._guard_chunked_optimizer_step(optimizer, optimizer_type)
 
         # set it to do paramiter swapping
         if self.train_config.do_paramiter_swapping:
@@ -3533,16 +3552,14 @@ class BaseSDTrainProcess(BaseTrainProcess):
             boundary_index_before_attempt = self.current_boundary_index
             boundary_steps_before_attempt = self.steps_this_boundary
             self._in_training_step = True
+            self._chunked_optimizer_update_started = False
             try:
                 with self.accelerator.accumulate(self.modules_being_trained):
                     loss_dict = self.hook_train_loop(batch_list)
-            except torch.cuda.OutOfMemoryError:
-                did_oom = True
             except RuntimeError as e:
-                if "CUDA out of memory" in str(e):
-                    did_oom = True
-                else:
-                    raise  # not an OOM; surface real errors
+                if not self._can_retry_training_oom(e):
+                    raise
+                did_oom = True
             if self.torch_profiler is not None:
                 torch.cuda.synchronize()  # Make sure all CUDA ops are done
                 self.torch_profiler.stop()

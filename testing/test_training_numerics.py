@@ -8,6 +8,7 @@ import torch
 
 from extensions_built_in.sd_trainer.SDTrainer import SDTrainer
 from toolkit.guidance import _backward_guidance_loss
+from toolkit.optimizer import get_optimizer
 from toolkit.training_numerics import TrainingNumericsError, require_finite_gradients
 from testing.test_shared_training_batch_math import make_batch, make_forward_trainer
 from testing.test_upstream_sep4_10_training import make_trainer
@@ -118,6 +119,43 @@ class TrainingNumericsTests(unittest.TestCase):
             trainer.hook_train_loop(None)
         torch.testing.assert_close(parameter, torch.ones(1))
         trainer.lr_scheduler.step.assert_not_called()
+
+    def test_chunked_adafactor_keeps_trainer_checks_and_retry_boundary(self):
+        start = torch.arange(1., 17.).reshape(4, 4)
+        parameter = torch.nn.Parameter(start.clone())
+        optimizer = get_optimizer([parameter], 'adafactor', learning_rate=0.01,
+                                  optimizer_params={'chunk_size': 8})
+        trainer = make_trainer(parameter, optimizer, legacy_steps=2)
+        trainer.train_config.optimizer = 'adafactor'
+        trainer._guard_chunked_optimizer_step(optimizer, 'adafactor')
+        trainer.is_grad_accumulation_step = True
+        trainer.hook_train_loop(torch.ones_like(parameter))
+        torch.testing.assert_close(parameter, start, rtol=0, atol=0)
+        self.assertFalse(optimizer.state)
+        self.assertFalse(getattr(trainer, '_chunked_optimizer_update_started', False))
+
+        trainer.is_grad_accumulation_step = False
+        def invalid_batch(_):
+            loss = InvalidBackward.apply(parameter).mean()
+            loss.backward()
+            return loss.detach()
+
+        trainer.train_single_accumulation = invalid_batch
+        with self.assertRaises(TrainingNumericsError):
+            trainer.hook_train_loop(torch.ones_like(parameter))
+        self.assertFalse(getattr(trainer, '_chunked_optimizer_update_started', False))
+        torch.testing.assert_close(parameter, start, rtol=0, atol=0)
+
+        # Retry from clean gradients after deliberately injecting an invalid batch.
+        optimizer.zero_grad()
+        trainer.train_single_accumulation = make_trainer(parameter, optimizer).train_single_accumulation
+        trainer._accumulated_microbatches = 0
+        with mock.patch.object(optimizer, '_step_chunked',
+                               side_effect=torch.cuda.OutOfMemoryError('fault injection')):
+            with self.assertRaises(torch.cuda.OutOfMemoryError) as error:
+                trainer.hook_train_loop(torch.ones_like(parameter))
+        with self.assertRaisesRegex(RuntimeError, "update may be partial"):
+            trainer._can_retry_training_oom(error.exception)
 
     def test_distributed_failure_is_reported_on_other_ranks(self):
         trainer = SDTrainer.__new__(SDTrainer)

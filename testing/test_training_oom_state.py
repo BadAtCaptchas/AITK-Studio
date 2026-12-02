@@ -3,6 +3,8 @@ import inspect
 import textwrap
 import unittest
 
+import torch
+
 from jobs.process.BaseSDTrainProcess import BaseSDTrainProcess
 
 
@@ -40,6 +42,18 @@ class TrainingOomStateTest(unittest.TestCase):
             process.num_consecutive_oom,
             BaseSDTrainProcess.MAX_CONSECUTIVE_TRAINING_OOMS,
         )
+
+    def test_opt_in_chunked_adafactor_oom_after_update_is_not_retried(self):
+        process = self.make_process()
+        pre_update = torch.cuda.OutOfMemoryError("allocation failed")
+        self.assertTrue(process._can_retry_training_oom(pre_update))
+        self.assertTrue(process._can_retry_training_oom(RuntimeError("CUDA out of memory")))
+        self.assertFalse(process._can_retry_training_oom(RuntimeError("different failure")))
+        process._chunked_optimizer_update_started = True
+        with self.assertRaisesRegex(RuntimeError, "restart from the last saved checkpoint") as error:
+            process._can_retry_training_oom(pre_update)
+        self.assertIs(error.exception.__cause__, pre_update)
+        self.assertEqual(process.num_consecutive_oom, 0)
 
     def test_oom_branch_retries_before_step_scheduling(self):
         tree = ast.parse(textwrap.dedent(inspect.getsource(BaseSDTrainProcess.run)))

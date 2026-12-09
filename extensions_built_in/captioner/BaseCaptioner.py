@@ -32,6 +32,7 @@ from toolkit.ideogram_caption import (
 )
 from toolkit.train_tools import get_torch_dtype
 from toolkit.ui_database import UIJobStore
+from toolkit.ui_progress import StepWriteThrottle
 
 AITK_Status = Literal["running", "stopped", "error", "completed"]
 
@@ -450,6 +451,7 @@ class BaseCaptioner(BaseExtensionProcess):
 
         self.is_stopping = False
         self.step_num = 0
+        self._step_write_throttle = StepWriteThrottle()
 
         if self.is_ui_captioner:
             self.is_stopping = False
@@ -490,6 +492,8 @@ class BaseCaptioner(BaseExtensionProcess):
             self.find_files()
             self.update_status("running", f"Captioning {len(self.file_paths)} files")
             self.run_caption_loop()
+            if self.step_num > 0:
+                self._publish_step(force=True)
             self.update_status("completed", "Captioning completed")
             if self.is_ui_captioner:
                 asyncio.run(self.wait_for_all_async())
@@ -1292,8 +1296,11 @@ class BaseCaptioner(BaseExtensionProcess):
         await self._execute_db_operation(_do_update)
 
     def update_step(self):
-        """Non-blocking update of the step count."""
-        if self.is_ui_captioner:
+        """Publish periodic progress for UI caption jobs."""
+        self._publish_step()
+
+    def _publish_step(self, *, force=False):
+        if self.is_ui_captioner and self._step_write_throttle.allow(force=force):
             self._run_async_operation(self._update_key("step", self.step_num))
 
     def update_db_key(self, key, value):

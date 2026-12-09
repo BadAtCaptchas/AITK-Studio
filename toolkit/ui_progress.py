@@ -3,9 +3,27 @@
 import asyncio
 from collections import OrderedDict
 from threading import Condition, Thread
+import time
 import warnings
 
 from toolkit.ui_database import JOB_UPDATE_FIELDS
+
+
+STEP_UPDATE_SECONDS = 5.0
+
+
+class StepWriteThrottle:
+    """Throttle routine display updates; callers can still persist checkpoints."""
+
+    def __init__(self):
+        self._last_write = None
+
+    def allow(self, *, force=False):
+        now = time.monotonic()
+        if not force and self._last_write is not None and now - self._last_write < STEP_UPDATE_SECONDS:
+            return False
+        self._last_write = now
+        return True
 
 
 class UIProgressReporter:
@@ -99,12 +117,14 @@ class UIReportingMixin:
     """Shared reporting lifecycle for legacy UITrainer and DiffusionTrainer."""
 
     def _init_ui_reporting(self):
+        self._step_write_throttle = StepWriteThrottle()
         self._progress_reporter = (
             UIProgressReporter(self.ui_job_store) if self.accelerator.is_main_process else None
         )
 
     def update_step(self):
-        self.update_db_key('step', self.step_num)
+        if getattr(self, '_progress_reporter', None) is not None and self._step_write_throttle.allow():
+            self.update_db_key('step', self.step_num)
 
     def update_db_key(self, key, value):
         reporter = getattr(self, '_progress_reporter', None)

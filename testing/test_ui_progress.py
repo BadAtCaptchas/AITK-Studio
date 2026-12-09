@@ -10,10 +10,37 @@ from types import SimpleNamespace
 from unittest import mock
 
 from toolkit.ui_database import UIJobStore
-from toolkit.ui_progress import UIProgressReporter
+from toolkit.ui_progress import StepWriteThrottle, UIProgressReporter, UIReportingMixin
 
 
 class UIProgressTests(unittest.TestCase):
+    def test_step_throttle_allows_first_interval_and_forced_update(self):
+        throttle = StepWriteThrottle()
+        with mock.patch('toolkit.ui_progress.time.monotonic', side_effect=[0, 4.99, 5, 6, 6.1]):
+            self.assertTrue(throttle.allow())
+            self.assertFalse(throttle.allow())
+            self.assertTrue(throttle.allow())
+            self.assertTrue(throttle.allow(force=True))
+            self.assertFalse(throttle.allow())
+
+    def test_training_checkpoint_updates_bypass_step_throttle(self):
+        trainer = UIReportingMixin()
+        trainer._progress_reporter = mock.Mock()
+        trainer._step_write_throttle = StepWriteThrottle()
+        with mock.patch('toolkit.ui_progress.time.monotonic', return_value=0):
+            trainer.step_num = 5
+            trainer.update_step()
+            trainer.step_num = 6
+            trainer.update_step()
+            trainer.update_db_key('step', 6)
+            trainer.update_status('completed')
+        self.assertEqual(trainer._progress_reporter.mock_calls, [
+            mock.call.update_key('step', 5),
+            mock.call.update_key('step', 6),
+            mock.call.update_status('completed', None),
+        ])
+
+
     def test_slow_store_does_not_block_and_coalesces_progress(self):
         entered, release = threading.Event(), threading.Event()
         writes = []

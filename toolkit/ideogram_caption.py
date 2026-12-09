@@ -251,7 +251,7 @@ def to_model_string(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def digest_caption_string(text):
+def digest_caption_string(text, *, allow_instruction=False):
     value = (text or "").strip()
     if not value.startswith("{"):
         return text
@@ -259,6 +259,8 @@ def digest_caption_string(text):
         data = json.loads(value, object_pairs_hook=OrderedDict)
     except Exception:
         return text
+    if allow_instruction and isinstance(data, dict) and isinstance(data.get("instruction_caption"), dict):
+        return to_model_string(data)
     if not (
         isinstance(data, dict)
         and isinstance(data.get("compositional_deconstruction"), dict)

@@ -41,6 +41,8 @@ import { getTransformerQuantizationOptions, quantizationOptions } from '@/domain
 import { PageNotice } from '@/components/OperatorPrimitives';
 import { getLayerOffloadingMemoryProfile, type LayerOffloadingBackend } from '@/utils/memoryProfiles';
 import { uploadLoraFile } from '@/utils/streamedUploads';
+const supportsReferencePaths = (arch: string) => isQwenImage2(arch) || arch === 'ideogram4.6';
+
 type GeneratedLora = {
   id: string;
   label: string;
@@ -312,7 +314,7 @@ export function GeneratePageContent() {
   const [jsonPromptItems, setJsonPromptItems] = useState<PromptImageSettings[] | null>(null);
   const [importSummary, setImportSummary] = useState('');
   const [negativePrompt, setNegativePrompt] = useState('');
-  const [qwenReferences, setQwenReferences] = useState<string[]>([]);
+  const [referencePaths, setReferencePaths] = useState<string[]>([]);
   const [width, setWidth] = useState<number | null>(() => getDefaultGenerationSettings('flux').width);
   const [height, setHeight] = useState<number | null>(() => getDefaultGenerationSettings('flux').height);
   const [seed, setSeed] = useState<number | null>(-1);
@@ -647,10 +649,11 @@ export function GeneratePageContent() {
     if (useLora && !loraPath.trim()) {
       errors.push('Select a LoRA or enter a LoRA path.');
     }
-    if (isQwenImage2(model.arch)) {
-      if (qwenReferences.some(path => !path.trim())) errors.push('Fill or remove empty reference paths.');
-      if (model.model_kwargs?.rgba === true && imageFormat === 'jpg')
-        errors.push('Use PNG, WebP, or JXL for transparent output.');
+    if (supportsReferencePaths(model.arch) && referencePaths.some(path => !path.trim())) {
+      errors.push('Fill or remove empty reference paths.');
+    }
+    if (isQwenImage2(model.arch) && model.model_kwargs?.rgba === true && imageFormat === 'jpg') {
+      errors.push('Use PNG, WebP, or JXL for transparent output.');
     }
     if (promptItems.length === 0) {
       errors.push('Enter at least one prompt.');
@@ -707,20 +710,20 @@ export function GeneratePageContent() {
     normalizedJobName: string,
     model: GeneratorModelConfig,
   ) => {
-    if (isQwenImage2(model.arch)) {
+    if (supportsReferencePaths(model.arch)) {
       promptItems = promptItems.map(item => ({
         ...item,
         ...(item.ctrl_imgs !== undefined
           ? { ctrl_imgs: item.ctrl_imgs }
-          : qwenReferences.length
-            ? { ctrl_imgs: qwenReferences }
+          : referencePaths.length
+            ? { ctrl_imgs: referencePaths }
             : {}),
       }));
     }
     const promptList = promptItems.map(item => item.prompt);
     const sampleItems = promptItems.map(item => ({
       prompt: item.prompt,
-      ...(isQwenImage2(model.arch) ? { ctrl_imgs: item.ctrl_imgs } : {}),
+      ...(supportsReferencePaths(model.arch) ? { ctrl_imgs: item.ctrl_imgs } : {}),
       width: getPromptNumber(item, ['width'], width || 1024),
       height: getPromptNumber(item, ['height'], height || 1024),
       neg: getPromptString(item, ['neg', 'negative_prompt'], negativePrompt),
@@ -1323,8 +1326,10 @@ export function GeneratePageContent() {
                         setPrompts(items.map(item => item.prompt).join('\n'));
                       }}
                     />
-                    <QwenReferenceInputs paths={qwenReferences} onChange={setQwenReferences} />
                   </>
+                )}
+                {supportsReferencePaths(modelConfig.arch) && (
+                  <QwenReferenceInputs paths={referencePaths} onChange={setReferencePaths} ideogram={modelConfig.arch === 'ideogram4.6'} />
                 )}
                 <div className="grid grid-cols-2 gap-3">
                   <NumberInput label="Width" value={width} onChange={setWidth} min={64} max={4096} />

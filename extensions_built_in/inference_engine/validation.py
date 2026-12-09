@@ -25,7 +25,7 @@ def validate_generation(body):
             raise ValueError(f"Invalid {key}")
     from toolkit.sample_controls import validate_control_paths
     validate_control_paths(sample.get("ctrl_imgs"))
-    if sample.get("ctrl_imgs") is not None and model["arch"].split(":", 1)[0] not in {"qwen_image_2", "flux3", "moss_image"}:
+    if sample.get("ctrl_imgs") is not None and model["arch"].split(":", 1)[0] not in {"qwen_image_2", "flux3", "moss_image", "ideogram4.6"}:
         raise ValueError("ctrl_imgs is not supported by this model")
     loras = model.get("loras") or []
     if not isinstance(loras, list) or len(loras) > 32:

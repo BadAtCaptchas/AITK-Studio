@@ -219,3 +219,19 @@ test('LoRA model selection leaves the current config and saved model unchanged',
     assert.deepEqual(selected.model_kwargs, saved.model_kwargs);
   }
 });
+
+test('Ideogram 4.6 has its own generation and reference-image preset', () => {
+  const model = getDefaultModelConfig('ideogram4.6');
+  assert.equal(model.arch, 'ideogram4.6');
+  assert.equal(model.name_or_path, 'ideogram-ai/Ideogram-4.6-dev');
+  const settings = getDefaultGenerationSettings('ideogram4.6');
+  assert.equal(settings.sampleSteps, 12);
+  assert.equal(settings.guidanceScale, 1);
+  const options = catalog.modelArchs.find(arch => arch.name === 'ideogram4.6');
+  assert.ok(options.additionalSections.includes('sample.multi_ctrl_imgs'));
+  assert.ok(options.additionalSections.includes('datasets.multi_control_paths'));
+  assert.ok(options.additionalSections.includes('model.assistant_lora_path'));
+  for (const name of ['ideogram4', 'ideogram4:fp8', 'ideogram4:nvfp4']) {
+    assert.ok(catalog.modelArchs.some(arch => arch.name === name));
+  }
+});

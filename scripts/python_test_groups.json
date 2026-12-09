@@ -163,6 +163,9 @@
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
     },
+    "testing.test_ideogram46_support": {
+      "group": "runtime"
+    },
     "testing.test_ideogram4_support": {
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."

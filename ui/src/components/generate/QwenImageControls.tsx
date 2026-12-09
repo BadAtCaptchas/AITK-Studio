@@ -35,12 +35,16 @@ async function uploadReference(file: File): Promise<string> {
   if (!data || typeof data !== 'object' || !('files' in data) || !Array.isArray(data.files) || typeof data.files[0] !== 'string') throw new Error('Invalid media upload response');
   return data.files[0];
 }
-export function QwenReferenceInputs({ paths, onChange }: { paths: string[]; onChange: (paths: string[]) => void }) {
+export function QwenReferenceInputs({ paths, onChange, ideogram = false }: {
+  paths: string[];
+  onChange: (paths: string[]) => void;
+  ideogram?: boolean;
+}) {
   const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   return <fieldset className="space-y-2" disabled={uploading}>
     <legend className="text-sm">Reference images ({paths.length}/10)</legend>
-    <p className="text-xs text-gray-400">References are passed in this order as image1, image2, and so on. Annotated images and separate masks can be included as references.</p>
+    <p className="text-xs text-gray-400">{ideogram ? 'References are optional and passed in this order.' : 'References are passed in this order as image1, image2, and so on. Annotated images and separate masks can be included as references.'}</p>
     {paths.map((path, i) => <div key={i} className="flex items-end gap-2">
       <TextInput label={`Reference ${i + 1}`} value={path} onChange={value => onChange(paths.map((item, index) => index === i ? value : item))} />
       <button type="button" aria-label={`Move reference ${i + 1} up`} disabled={i === 0} onClick={() => {
@@ -49,7 +53,7 @@ export function QwenReferenceInputs({ paths, onChange }: { paths: string[]; onCh
       <button type="button" aria-label={`Remove reference ${i + 1}`} onClick={() => onChange(paths.filter((_, index) => index !== i))}>Remove</button>
     </div>)}
     <button type="button" className="text-sm text-blue-300" disabled={paths.length >= 10} onClick={() => onChange([...paths, ''])}>Add reference path</button>
-    <input aria-label="Upload Qwen reference images" type="file" multiple accept="image/*" disabled={paths.length >= 10} onChange={async event => {
+    <input aria-label={ideogram ? "Upload Ideogram reference images" : "Upload Qwen reference images"} type="file" multiple accept="image/*" disabled={paths.length >= 10} onChange={async event => {
       const files = Array.from(event.target.files || []); event.target.value = '';
       if (files.length + paths.length > 10) { setError('Choose at most 10 references in total.'); return; }
       setUploading(true); setError('');

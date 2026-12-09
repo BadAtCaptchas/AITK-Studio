@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING, List, Optional
 
+import hashlib
 import os
 
 import numpy as np
@@ -18,13 +19,14 @@ from transformers import AutoTokenizer
 
 from .ideogram46_base import HF_TOKEN, Ideogram46Base
 from .src.checkpoints46 import (
+    CONVROT_QTYPE,
+    DIFFUSERS_REPO,
     QWEN3_VL_8B_REPO,
     Ideogram46TextEncoder,
-    comfy_text_encoder_file,
-    comfy_transformer_file,
-    comfy_vae_file,
-    is_comfy_source,
     resolve_hub_file,
+    text_encoder_source,
+    transformer_source,
+    vae_source,
 )
 from .src.packing46 import pad_text_features, predict_velocity
 from .src.pipeline46 import (
@@ -82,14 +84,30 @@ class Ideogram46Model(Ideogram46Base):
     def _transformer_config(self, state_dict: dict) -> Ideogram4Config:
         return Ideogram4Transformer2DModel.aitk_config_from_state_dict(state_dict)
 
+    def _use_checkpoint_reuse(self, base: str) -> bool:
+        # An explicit Comfy source/file still wins over the stock-repo opt-out.
+        return base != DIFFUSERS_REPO or self.model_config.model_kwargs.get(
+            "use_comfy_weights", True
+        )
+
     def _load_transformer(self, base: str):
-        if not is_comfy_source(base):
+        if not self._use_checkpoint_reuse(base):
+            return super()._load_transformer(base)
+        qtype = self.model_config.qtype if self.model_config.quantize else None
+        # the int8 file is kept only as it is: an accuracy recovery adapter
+        # quantizes from full weights
+        convrot8 = (
+            qtype == CONVROT_QTYPE and not self.model_config.accuracy_recovery_adapter
+        )
+        path, base = transformer_source(
+            base,
+            convrot8=convrot8,
+            hf_token=HF_TOKEN,
+            status_fn=self.print_and_status_update,
+        )
+        if path is None:
             return super()._load_transformer(base)
         self.print_and_status_update("Loading transformer")
-        qtype = self.model_config.qtype if self.model_config.quantize else None
-        path = comfy_transformer_file(
-            base, qtype=qtype, hf_token=HF_TOKEN, status_fn=self.print_and_status_update
-        )
         self.print_and_status_update(f"  - transformer weights: {path}")
         transformer = Ideogram4Transformer2DModel.load_model(
             path, dtype=self.torch_dtype, qtype=qtype, quantize_on_load=False
@@ -100,13 +118,15 @@ class Ideogram46Model(Ideogram46Base):
     def _load_text_encoder(self, base: str):
         te_kwargs = self.component_load_kwargs("te")
         te_path = self.model_config.model_kwargs.get("text_encoder_path")
-        if te_path is None and is_comfy_source(base):
-            te_path = comfy_text_encoder_file(
-                qtype=te_kwargs["qtype"],
+        if te_path is None and self._use_checkpoint_reuse(base):
+            te_path = text_encoder_source(
+                base,
+                convrot8=te_kwargs["qtype"] == CONVROT_QTYPE,
                 hf_token=HF_TOKEN,
                 status_fn=self.print_and_status_update,
             )
         if te_path is None or not te_path.endswith(".safetensors"):
+            self._comfy_text_cache_key = None
             return super()._load_text_encoder(base)
         te_path = resolve_hub_file(
             te_path, hf_token=HF_TOKEN, status_fn=self.print_and_status_update
@@ -122,28 +142,46 @@ class Ideogram46Model(Ideogram46Base):
             quantize_on_load=False,
             use_comfy_weights=False,
         )
+        # Keep automatically selected Comfy embeddings separate from earlier
+        # Diffusers embeddings and from other resolved files/precisions.
+        file_info = os.stat(te_path)
+        self._comfy_text_cache_key = (
+            os.path.realpath(te_path), file_info.st_size, file_info.st_mtime_ns,
+            str(te_kwargs["dtype"]), te_kwargs["qtype"],
+        )
         text_encoder.eval()
         text_encoder.requires_grad_(False)
         return tokenizer, text_encoder
 
+    @property
+    def text_embedding_space_version(self):
+        key = getattr(self, "_comfy_text_cache_key", None)
+        if key is None:
+            return super().text_embedding_space_version
+        identity = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:24]
+        return f"{super().text_embedding_space_version}_comfy_{identity}"
+
     def _load_vae(self, base: str):
-        if not is_comfy_source(base):
-            return super()._load_vae(base)
-        self.print_and_status_update("Loading VAE")
         path = self.model_config.vae_path
         if path is None:
-            path = comfy_vae_file(
-                hf_token=HF_TOKEN, status_fn=self.print_and_status_update
+            if not self._use_checkpoint_reuse(base):
+                return super()._load_vae(base)
+            path, base = vae_source(
+                base, hf_token=HF_TOKEN, status_fn=self.print_and_status_update
             )
+            if path is None:
+                return super()._load_vae(base)
         elif not os.path.exists(path):
             path = resolve_hub_file(
                 path, hf_token=HF_TOKEN, status_fn=self.print_and_status_update
             )
+        self.print_and_status_update(f"Loading VAE from {path}")
         state_dict = load_file(path)
         if any(k.startswith("encoder.down_blocks.") for k in state_dict):
             state_dict = convert_diffusers_state_dict(state_dict)
         vae = AutoEncoder.load_from_state_dict(state_dict, self.vae_torch_dtype)
         vae.to(self.vae_device_torch, dtype=self.torch_dtype)
+        vae._aitk_vae_source = path
         return vae.eval().requires_grad_(False)
 
     def _post_load_transformer(self, transformer: Ideogram4Transformer2DModel):

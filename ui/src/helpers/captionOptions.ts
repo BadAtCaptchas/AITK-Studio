@@ -38,7 +38,7 @@ export interface CaptionOption {
 }
 
 const defaultNameOrPath = '';
-const defaultOllamaVisionModel = 'qwen3.5:35b';
+export const defaultOllamaVisionModel = 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF';
 
 const extensionsAudio = ['mp3', 'wav', 'flac', 'ogg'];
 const extensionsImage = ['jpg', 'jpeg', 'png', 'bmp', 'webp', 'jxl'];
@@ -257,8 +257,9 @@ export const captionerTypes: CaptionOption[] = [
             'config.process[0].caption.low_vram': [false, true],
         },
         name_or_path_options: [
+            { value: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF', label: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF (recommended)' },
             { value: 'qwen3.5:122b', label: 'qwen3.5:122b (best quality, high VRAM)' },
-            { value: 'qwen3.5:35b', label: 'qwen3.5:35b (recommended)' },
+            { value: 'qwen3.5:35b', label: 'qwen3.5:35b' },
             { value: 'qwen3.5:27b', label: 'qwen3.5:27b (backup)' },
             { value: 'qwen3.5:9b', label: 'qwen3.5:9b (small backup)' },
             { value: 'gemma4:31b', label: 'gemma4:31b' },
@@ -287,8 +288,9 @@ export const captionerTypes: CaptionOption[] = [
             'config.process[0].caption.remote_ollama_worker_id': ['', undefined],
         },
         name_or_path_options: [
+            { value: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF', label: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF (recommended)' },
             { value: 'qwen3.5:122b', label: 'qwen3.5:122b (best quality, high VRAM)' },
-            { value: 'qwen3.5:35b', label: 'qwen3.5:35b (recommended)' },
+            { value: 'qwen3.5:35b', label: 'qwen3.5:35b' },
             { value: 'qwen3.5:27b', label: 'qwen3.5:27b (backup)' },
             { value: 'qwen3.5:9b', label: 'qwen3.5:9b (small backup)' },
             { value: 'gemma4:31b', label: 'gemma4:31b' },
@@ -309,7 +311,7 @@ export const captionerTypes: CaptionOption[] = [
         usesOpenRouter: true,
         defaults: {
             'config.process[0].device': ['cpu', 'cuda'],
-            'config.process[0].caption.model_name_or_path': ['x-ai/grok-4.3', defaultNameOrPath],
+            'config.process[0].caption.model_name_or_path': ['x-ai/grok-4.7', defaultNameOrPath],
             'config.process[0].caption.extensions': [extensionsImage, defaultExtensions],
             'config.process[0].caption.caption_prompt': [defaultImageCaptionPrompt, undefined],
             'config.process[0].caption.max_res': [1024, undefined],
@@ -318,7 +320,12 @@ export const captionerTypes: CaptionOption[] = [
             'config.process[0].caption.low_vram': [false, true],
         },
         name_or_path_options: [
-            { value: 'x-ai/grok-4.3', label: 'x-ai/grok-4.3 (recommended, $1.25/M in, $2.50/M out)' },
+            { value: 'x-ai/grok-4.7', label: 'x-ai/grok-4.7 (recommended, $1.25/M in, $2.50/M out)' },
+            { value: 'google/gemini-2.5-pro', label: 'google/gemini-2.5-pro' },
+            { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash' },
+            { value: 'openai/gpt-4.1', label: 'openai/gpt-4.1' },
+            { value: 'anthropic/claude-sonnet-4', label: 'anthropic/claude-sonnet-4' },
+            { value: 'qwen/qwen2.5-vl-72b-instruct', label: 'qwen/qwen2.5-vl-72b-instruct' },
         ],
         additionalSections: [
             'caption.caption_prompt',

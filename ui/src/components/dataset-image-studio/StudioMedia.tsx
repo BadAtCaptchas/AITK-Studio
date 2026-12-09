@@ -1,72 +1,14 @@
 'use client';
-import useScopedState from '@/hooks/useScopedState';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Loader2, Pipette } from 'lucide-react';
 import classNames from 'classnames';
+import { FileText, Pipette } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import AudioPlayer from '@/components/AudioPlayer';
-import type { EncryptedDatasetItem } from '@/types';
-import { apiClient } from '@/utils/api';
+import useScopedState from '@/hooks/useScopedState';
 import { isAudio, isTextCaption, isVideo } from '@/utils/basic';
-import { decryptEncryptedObjectBlob } from '@/utils/encryptedDatasets';
-import {
-  loadEncryptedObjectMediaUrl,
-  type EncryptedObjectMediaStatus,
-  type EncryptedObjectRequestBody,
-} from '@/utils/encryptedObjectMediaCache';
 import { getMediaUrl } from '@/utils/media';
-import { itemKind, itemName, sampleImageColorAt } from './utils';
 import type { DatasetStudioItem, ImageSize } from './types';
-type EncryptedObjectUrlState = {
-  url: string | null;
-  status: EncryptedObjectMediaStatus;
-  error: unknown;
-};
-async function fetchEncryptedObjectBlob(body: EncryptedObjectRequestBody) {
-  const response = await apiClient.post('/api/datasets/encrypted/object', body, { responseType: 'blob' });
-  return response.data as Blob;
-}
-export function useEncryptedObjectUrl(
-  datasetName: string,
-  workerID: string,
-  cryptoKey: CryptoKey | null | undefined,
-  item: EncryptedDatasetItem | null,
-  enabled = true,
-) {
-  const scope = useMemo(
-    () => ({ datasetName, workerID, cryptoKey, item, enabled }),
-    [datasetName, workerID, cryptoKey, item, enabled],
-  );
-  const [state, setState] = useScopedState<EncryptedObjectUrlState>(scope, {
-    url: null,
-    status: item && enabled && cryptoKey ? 'loading' : 'locked',
-    error: null,
-  });
-  useEffect(() => {
-    if (!item || !enabled || !cryptoKey) return;
-    let cancelled = false;
-    loadEncryptedObjectMediaUrl({
-      datasetName,
-      workerID,
-      cryptoKey,
-      item,
-      loadEncryptedObject: fetchEncryptedObjectBlob,
-      decryptEncryptedObject: decryptEncryptedObjectBlob,
-    })
-      .then(url => {
-        if (cancelled) return;
-        setState({ url, status: 'ready', error: null });
-      })
-      .catch(error => {
-        if (cancelled) return;
-        console.error('Encrypted media load failed:', error);
-        setState({ url: null, status: 'error', error });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [cryptoKey, datasetName, enabled, item, null, workerID, setState]);
-  return state;
-}
+import { itemKind, itemName, sampleImageColorAt } from './utils';
+
 function useElementSize<T extends HTMLElement>() {
   const ref = useRef<T | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -91,6 +33,7 @@ function useElementSize<T extends HTMLElement>() {
   }, []);
   return { ref, size };
 }
+
 export function PlainThumb({
   path,
   mediaUrl,
@@ -132,65 +75,9 @@ export function PlainThumb({
     />
   );
 }
-export function EncryptedThumb({
-  datasetName,
-  workerID,
-  cryptoKey,
-  item,
-  onNaturalSizeChange,
-}: {
-  datasetName: string;
-  workerID: string;
-  cryptoKey: CryptoKey | null | undefined;
-  item: EncryptedDatasetItem;
-  onNaturalSizeChange?: (size: ImageSize) => void;
-}) {
-  const shouldLoadMedia = item.mediaKind !== 'audio';
-  const { url, status } = useEncryptedObjectUrl(datasetName, workerID, cryptoKey, item, shouldLoadMedia);
-  if (item.mediaKind === 'audio') {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-gray-900 text-[10px] text-gray-400">Audio</div>
-    );
-  }
-  if (status === 'locked') {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-gray-900 text-[10px] text-gray-500">Locked</div>
-    );
-  }
-  if (status === 'error') {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-gray-900 text-[10px] text-red-300">
-        Load failed
-      </div>
-    );
-  }
-  if (status === 'loading' || !url) {
-    return (
-      <div className="flex h-full w-full items-center justify-center bg-gray-900 text-[10px] text-gray-500">
-        Decrypting
-      </div>
-    );
-  }
-  if (item.mediaKind === 'video') {
-    return <video src={url} className="h-full w-full object-cover" muted preload="metadata" />;
-  }
-  return (
-    <img
-      src={url}
-      alt={item.name}
-      loading="lazy"
-      className="h-full w-full object-cover"
-      onLoad={event =>
-        onNaturalSizeChange?.({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })
-      }
-    />
-  );
-}
+
 export function StudioMedia({
   item,
-  datasetName,
-  workerID,
-  cryptoKey,
   children,
   zoom,
   onNaturalSizeChange,
@@ -200,9 +87,8 @@ export function StudioMedia({
   onImageElementChange,
 }: {
   item: DatasetStudioItem;
-  datasetName: string;
-  workerID: string;
-  cryptoKey?: CryptoKey | null;
+  datasetName?: string;
+  workerID?: string;
   children: React.ReactNode;
   zoom: number;
   onNaturalSizeChange?: (size: ImageSize | null) => void;
@@ -211,10 +97,8 @@ export function StudioMedia({
   onCancelColorSample?: () => void;
   onImageElementChange?: (image: HTMLImageElement | null) => void;
 }) {
-  const encryptedItem = item.kind === 'encrypted' ? item.item : null;
-  const { url, status } = useEncryptedObjectUrl(datasetName, workerID, cryptoKey, encryptedItem);
   const kind = itemKind(item);
-  const src = item.kind === 'plain' ? getMediaUrl(item.mediaUrl || item.path) : url;
+  const src = getMediaUrl(item.mediaUrl || item.path);
   const name = itemName(item);
   const { ref: frameRef, size: frameSize } = useElementSize<HTMLDivElement>();
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -248,28 +132,7 @@ export function StudioMedia({
     });
     return () => window.cancelAnimationFrame(animationFrame);
   }, [fittedSize, frameRef]);
-  if (item.kind === 'encrypted' && status === 'locked') {
-    return (
-      <div className="flex h-full w-full items-center justify-center text-sm text-gray-400">
-        Unlock the encrypted dataset first.
-      </div>
-    );
-  }
-  if (item.kind === 'encrypted' && status === 'error') {
-    return (
-      <div className="flex h-full w-full items-center justify-center text-sm text-red-300">
-        Encrypted media unavailable.
-      </div>
-    );
-  }
-  if (item.kind === 'encrypted' && (status === 'loading' || !src)) {
-    return (
-      <div className="flex h-full w-full items-center justify-center text-sm text-gray-400">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-        Decrypting media
-      </div>
-    );
-  }
+
   if (kind === 'audio' && src) {
     return (
       <div className="flex h-full w-full items-center justify-center p-4">

@@ -15,20 +15,19 @@ from toolkit.util.comfy_quant_import import (
 )
 from toolkit.util.convrot_quant import regular_hadamard
 
-from .BaseCaptioner import BaseCaptioner
+from .BaseCaptioner import BaseCaptioner, is_failed_caption, sanitize_caption_text
 from .Qwen3VLCaptioner import patch_qwen_vl_patch_embed
 import logging
 import traceback
 import warnings
 
 warnings.filterwarnings("ignore")
-logging.disable(logging.WARNING)
 
 # frame sampling rate for video captioning
 VIDEO_FPS = 2
 
 # still-image files caption through the image pipeline (no audio, no frames)
-IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "bmp", "webp"}
+IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "bmp", "webp", "jxl", "gif", "tiff", "tif"}
 # audio-only files caption through the audio pipeline (no frames)
 AUDIO_EXTENSIONS = {"mp3", "wav", "flac", "ogg", "m4a", "aac"}
 
@@ -629,6 +628,7 @@ class Qwen3OmniCaptioner(BaseCaptioner):
         self.model = model
         if self.caption_config.layer_offloading:
             from toolkit.memory_management import MemoryManager
+            from toolkit.memory_management.block_offload import BlockOffloadManager
 
             self.print_and_status_update(
                 " - layer offloading enabled: expert banks stay in system RAM, "
@@ -648,12 +648,26 @@ class Qwen3OmniCaptioner(BaseCaptioner):
                 if m.__class__.__name__ == "SinusoidsPositionEmbedding"
                 or m.__class__.__name__.endswith("TopKRouter")
             ]
-            MemoryManager.attach(
-                model,
-                self.device_torch,
-                offload_percent=self.caption_config.layer_offloading_percent,
-                ignore_modules=ignore,
-            )
+            has_ostris = any(bool(getattr(m, "is_ostris_quantized", False)) for m in model.modules())
+            attached_block = False
+            if has_ostris and self.device_torch.type == "cuda":
+                try:
+                    BlockOffloadManager.attach(
+                        module=model,
+                        device=self.device_torch,
+                        offload_fraction=self.caption_config.layer_offloading_percent,
+                        ignore_modules=ignore,
+                    )
+                    attached_block = True
+                except ValueError as exc:
+                    print(f"Warning: BlockOffloadManager unavailable for Qwen3Omni ({exc}); falling back to MemoryManager.")
+            if not attached_block:
+                MemoryManager.attach(
+                    model,
+                    self.device_torch,
+                    offload_percent=self.caption_config.layer_offloading_percent,
+                    ignore_modules=ignore,
+                )
         self.model.to(self.device_torch)
         self.processor = AutoProcessor.from_pretrained(self._model_info["base_repo"])
         flush()
@@ -861,9 +875,16 @@ class Qwen3OmniCaptioner(BaseCaptioner):
             smoothing=0.9,
         )
 
+        self.caption_success_count = 0
+        self.caption_failure_count = 0
+
         def finish(file_path, caption):
-            if caption is not None:
-                self.save_caption_for_file(file_path, caption)
+            cleaned = sanitize_caption_text(str(caption or "")).strip() if caption is not None else ""
+            if caption is not None and not is_failed_caption(cleaned):
+                self.save_caption_for_file(file_path, cleaned)
+                self.caption_success_count += 1
+            else:
+                self.caption_failure_count += 1
             self.step_num += 1
             self.update_step()
             pbar.update(1)
@@ -931,6 +952,10 @@ class Qwen3OmniCaptioner(BaseCaptioner):
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
             pbar.close()
+        if self.file_paths and self.caption_success_count == 0 and self.caption_failure_count > 0:
+            raise RuntimeError(
+                f"Captioning failed: no captions were generated for {self.caption_failure_count} attempted file(s)."
+            )
 
     def maybe_compile_models(self):
         """CUDA-graph decode: static kv cache + reduce-overhead compile of the

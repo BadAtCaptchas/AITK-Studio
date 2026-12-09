@@ -49,6 +49,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
 
   const stopping = await db.jobs.updateIf(jobID, { attempt_id: job.attempt_id ?? null, status: job.status }, {
     stop: true,
+    return_to_queue: false,
     status: 'stopping',
     info: 'Stopping job...',
   });

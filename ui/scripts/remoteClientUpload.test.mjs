@@ -42,7 +42,7 @@ test('interrupted uploads verify acknowledged chunks and send only missing chunk
       expectedBytes: bytes.length, receivedBytes: 256 * 1024, chunks: { 0: { bytes: 256 * 1024, sha256: mismatched ? '0'.repeat(64) : createHash('sha256').update(bytes.subarray(0, 256 * 1024)).digest('hex') } } });
     requests.push({ mode, index: parsed.searchParams.get('chunkIndex') });
     await readRequestBody(init.body);
-    return Response.json(mode === 'complete' ? { path: '/worker/dataset', dataset: { name: 'data', encrypted: false }, renamed: false } : { ok: true });
+    return Response.json(mode === 'complete' ? { path: '/worker/dataset', dataset: { name: 'data' }, renamed: false } : { ok: true });
   };
   try {
     process.env.AITK_REMOTE_UPLOAD_CHUNK_MB = '0.25';
@@ -130,7 +130,7 @@ test('dataset archive upload sends a raw zip body to the worker', async () => {
         uploadID: requestUrl.searchParams.get('uploadID'),
         status: 'completed',
         result: {
-          dataset: { name: 'locked', encrypted: true, path: '/remote/datasets/locked' },
+          dataset: { name: 'locked', path: '/remote/datasets/locked' },
           path: '/remote/datasets/locked',
           renamed: false,
         },

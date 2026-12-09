@@ -75,8 +75,14 @@ test('sample ZIP exports include provenance and exclude staging directories', as
     '../utils/jobIdentity': { jobStorageKey: () => 'job-storage' }, fs, 'fs/promises': fsp, path, archiver,
     './db': { db: { jobs: { findById: async () => ({ id: 'job', worker_id: 'local' }) } } },
     './datasetScope': { isPathInside: (parent, child) => { const rel = path.relative(parent, child); return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel); } },
-    './encryptedDatasets': {}, './trainingPaths': { getJobTrainingRoot: async () => root },
+    './plainDatasets': {
+      ENCRYPTED_DATASETS_REMOVED_CODE: 'ENCRYPTED_DATASETS_REMOVED',
+      ENCRYPTED_DATASETS_REMOVED_MESSAGE: 'Encrypted datasets have been removed.',
+      isObsoleteEncryptedDatasetFolder: () => false,
+    }, './trainingPaths': { getJobTrainingRoot: async () => root },
     './remoteClient': { isLocalWorker: () => true }, './remoteAssets': remoteAssets, './layeredImages': {},
+    './captionFiles': { DATASET_CAPTION_SIDECAR_EXTENSIONS: ['.json', '.txt', '.caption', '.sdxl', '.md'] },
+    os,
   });
   const result = await createRequestedArchive({ zipTarget: 'samples', jobID: 'job' });
   const names = await new Promise((resolve, reject) => {
@@ -94,7 +100,12 @@ test('sample ZIP exports include provenance and exclude staging directories', as
   t.after(() => fsp.rm(outside, { recursive: true, force: true }));
   const moved = path.join(outside, 'job-storage');
   await fsp.rename(path.join(root, 'job-storage'), moved);
-  await fsp.symlink(moved, path.join(root, 'job-storage'), 'junction');
+  try {
+    await fsp.symlink(moved, path.join(root, 'job-storage'), 'junction');
+  } catch (error) {
+    if (['EPERM', 'EACCES'].includes(error.code)) return;
+    throw error;
+  }
   await assert.rejects(createRequestedArchive({ zipTarget: 'samples', jobID: 'job' }), /Invalid job output path/);
 
 });

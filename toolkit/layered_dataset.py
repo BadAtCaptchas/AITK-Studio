@@ -10,6 +10,8 @@ from typing import Any
 
 from PIL import Image
 
+from toolkit.paths import ENCRYPTED_DATASETS_REMOVED_MESSAGE, is_obsolete_encrypted_dataset_path
+
 FORMAT = "aitk.layered-image"
 ASSETS_DIRECTORY = ".layers"
 MAX_LAYERS = 32
@@ -52,8 +54,8 @@ def validate_canvas(width: Any, height: Any) -> tuple[int, int]:
 
 
 def assert_plain_dataset(root: Path) -> None:
-    if (root / ".aitk_encrypted_dataset.json").exists():
-        raise LayeredDatasetError("Grouped layered-image datasets do not support encrypted storage yet")
+    if is_obsolete_encrypted_dataset_path(root):
+        raise LayeredDatasetError(ENCRYPTED_DATASETS_REMOVED_MESSAGE)
 
 
 @dataclass(frozen=True)
@@ -165,8 +167,8 @@ def format_layered_caption(sample: LayeredSample, caption: str) -> str:
 
 
 def validate_layered_config(config: Any, *, batch_size: int) -> None:
-    if config.encrypted:
-        raise LayeredDatasetError("Grouped layered-image datasets do not support encrypted storage yet")
+    if getattr(config, "encrypted", False):
+        raise LayeredDatasetError(ENCRYPTED_DATASETS_REMOVED_MESSAGE)
     incompatible = ("standardize_images", "augments", "augmentations", "poi", "control_path", "control_from_same_folder", "mask_path", "alpha_mask", "inpaint_path", "clip_image_path", "unconditional_path", "controls", "do_audio", "auto_frame_count")
     for key in incompatible:
         if getattr(config, key, None):

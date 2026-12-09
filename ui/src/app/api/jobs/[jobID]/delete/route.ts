@@ -3,7 +3,6 @@ import fs from 'fs/promises';
 import { db } from '@/server/db';
 import { getJobTrainingRoot } from '@/server/trainingPaths';
 import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
-import { clearDurableEncryptedDatasetKeys } from '@/server/encryptedDatasetSecrets';
 import { claimJobMaintenance } from '@/server/jobAttempts';
 import { isPathWithinRoot } from '@/server/pathContainment';
 import { jobStorageKey } from '@/utils/jobIdentity';
@@ -29,7 +28,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
       if (canonicalFolder && (!canonicalRoot || canonicalFolder === canonicalRoot || !isPathWithinRoot(canonicalRoot, canonicalFolder))) throw new Error('Job folder escapes the training root');
       await fs.rm(trainingFolder, { recursive: true, force: true });
     }
-    await clearDurableEncryptedDatasetKeys(jobID);
+    await db.settings.delete(`ENCRYPTED_DATASET_DURABLE_KEYS:${jobID}`).catch(() => undefined);
+    await db.metrics.deleteForJob(jobID).catch(() => undefined);
+    await db.jobReplicas.deleteByJob(jobID).catch(() => undefined);
     await db.jobs.delete(jobID, { attempt_id: job.attempt_id ?? null, status: 'deleting' });
     return Response.json(job);
   } catch (error) {

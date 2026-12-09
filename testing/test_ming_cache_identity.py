@@ -56,7 +56,7 @@ class MingCacheIdentityTests(unittest.TestCase):
             reference = Path(directory) / 'reference.png'
             Image.new('RGBA', (16, 16), 'red').save(reference)
             item = SimpleNamespace(caption='poster', text_embedding_space_version='ming_image_design_conditioning_pr8021_v1_test',
-                text_embedding_version=1, is_layered=False, is_encrypted=False,
+                text_embedding_version=1, is_layered=False,
                 preserve_image_alpha=True, scale_to_width=16, scale_to_height=16,
                 crop_x=0, crop_y=0, crop_width=16, crop_height=16, flip_x=False, flip_y=False,
                 control_path=str(reference), encode_control_in_text_embeddings=True)
@@ -70,10 +70,6 @@ class MingCacheIdentityTests(unittest.TestCase):
             item.text_embedding_space_version = 'unrelated-model'
             self.assertNotIn('ming_reference_contents', info(item))
             self.assertEqual(info(item)['control_reference_contents'], after['ming_reference_contents'])
-            reference.unlink()
-            item.text_embedding_space_version = 'ming_image_design_conditioning_pr8021_v1_test'
-            item.is_encrypted = True
-            self.assertNotIn('ming_reference_contents', info(item))
 
 
 if __name__ == '__main__':

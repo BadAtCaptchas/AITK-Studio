@@ -115,7 +115,12 @@ export default function SampleImages({ job, layout = 'page' }: SampleImagesProps
 }
 
 function JobSampleImages({ job, layout = 'page' }: SampleImagesProps) {
-  const { sampleImages, sampleMetadata, status, refreshSampleImages } = useSampleImages(job.id, 5000, true);
+  const shouldPollSamples = ['running', 'queued', 'starting', 'stopping'].includes(job.status);
+  const { sampleImages, sampleMetadata, status, refreshSampleImages } = useSampleImages(
+    job.id,
+    shouldPollSamples ? 5000 : null,
+    true,
+  );
   const [selectedSamplePath, setSelectedSamplePath] = useState<string | null>(null);
   const [selectionMode, setSelectionMode] = useState(false);
   // multi-select for bulk delete: shift-click ranges from the anchor, ctrl/cmd-click toggles

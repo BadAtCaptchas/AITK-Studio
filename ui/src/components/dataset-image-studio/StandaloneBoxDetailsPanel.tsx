@@ -5,7 +5,13 @@ import classNames from 'classnames';
 import { ChevronRight, ChevronUp, Loader2, Lock, Unlock, WandSparkles } from 'lucide-react';
 import { useMemo } from 'react';
 import { rectToBox, type IdeogramElementType, type NormalizedBox } from '@/utils/ideogramCaption';
-import { AUTO_BOX_PROVIDERS, OLLAMA_VISION_MODELS, OPENROUTER_BOX_MODELS } from './constants';
+import {
+  AUTO_BOX_MODE_OPTIONS,
+  AUTO_BOX_PROVIDERS,
+  OLLAMA_VISION_MODELS,
+  OPENROUTER_BOX_MODELS,
+  type StudioAutoBoxMode,
+} from './constants';
 import type { BoxRect } from './types';
 
 type ElementRecord = Record<string, unknown>;
@@ -32,6 +38,7 @@ type StandaloneBoxDetailsPanelProps = {
   autoBoxProvider: string;
   autoBoxProviderLabel: string;
   autoBoxModel: string;
+  autoBoxMode: StudioAutoBoxMode;
   remoteWorkerId: string;
   remoteWorkerOptions: Array<{ value: string; label: string }>;
   autoBoxRefine: boolean;
@@ -45,6 +52,7 @@ type StandaloneBoxDetailsPanelProps = {
   onGenerateAutoBoxes: () => void;
   onAutoBoxProviderChange: (value: string) => void;
   onAutoBoxModelChange: (value: string) => void;
+  onAutoBoxModeChange: (value: StudioAutoBoxMode) => void;
   onRemoteWorkerChange: (value: string) => void;
   onAutoBoxRefineChange: (value: boolean) => void;
 };
@@ -63,6 +71,7 @@ export function StandaloneBoxDetailsPanel({
   autoBoxProvider,
   autoBoxProviderLabel,
   autoBoxModel,
+  autoBoxMode,
   remoteWorkerId,
   remoteWorkerOptions,
   autoBoxRefine,
@@ -76,6 +85,7 @@ export function StandaloneBoxDetailsPanel({
   onGenerateAutoBoxes,
   onAutoBoxProviderChange,
   onAutoBoxModelChange,
+  onAutoBoxModeChange,
   onRemoteWorkerChange,
   onAutoBoxRefineChange,
 }: StandaloneBoxDetailsPanelProps) {
@@ -98,6 +108,8 @@ export function StandaloneBoxDetailsPanel({
   const editDisabled = mutationDisabled || selectedLocked;
   const autoBoxModels = autoBoxProvider === 'openrouter' ? OPENROUTER_BOX_MODELS : OLLAMA_VISION_MODELS;
   const modelListId = `standalone-auto-box-models-${autoBoxProvider}`;
+  const activeAutoBoxModeOption =
+    AUTO_BOX_MODE_OPTIONS.find(option => option.value === autoBoxMode) ?? AUTO_BOX_MODE_OPTIONS[0];
 
   const selectedId = useMemo(
     () => (selectedElementIndex == null ? '' : String(selectedElementIndex + 1).padStart(2, '0')),
@@ -300,6 +312,23 @@ export function StandaloneBoxDetailsPanel({
                 Generate
               </button>
             </div>
+            <label className="block">
+              <span className="mb-1 block text-[10px] text-gray-500">Mode</span>
+              <select
+                value={autoBoxMode}
+                onChange={event => onAutoBoxModeChange(event.target.value as StudioAutoBoxMode)}
+                className="h-8 w-full rounded-[4px] border border-gray-800 bg-gray-950 px-2 text-[11px] text-gray-100 outline-none focus:border-brand-600"
+              >
+                {AUTO_BOX_MODE_OPTIONS.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <span className="mt-1 block text-[10px] leading-3.5 text-gray-500">
+                {activeAutoBoxModeOption.description}
+              </span>
+            </label>
             <div className="grid grid-cols-2 gap-2">
               <label>
                 <span className="mb-1 block text-[10px] text-gray-500">Provider</span>
@@ -376,7 +405,9 @@ export function StandaloneBoxDetailsPanel({
         <WandSparkles className="h-4 w-4 flex-none text-gray-400" />
         <span className="min-w-0 flex-1">
           <span className="block font-medium">Auto Boxes</span>
-          <span className="block truncate text-[10px] text-gray-600">Generate suggested boxes for this image</span>
+          <span className="block truncate text-[10px] text-gray-600">
+            {activeAutoBoxModeOption.label} · {autoBoxProviderLabel}
+          </span>
         </span>
         {autoBoxesOpen ? (
           <ChevronUp className="h-4 w-4 text-gray-500" />

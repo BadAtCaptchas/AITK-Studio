@@ -20,7 +20,6 @@ export async function GET(request: Request): Promise<Response> {
   return Response.json(
     {
       ...contract,
-      datasetDecryption: 1,
       platform: process.platform,
       deviceBackend: process.platform === 'darwin' ? 'mps' : 'cuda',
     },

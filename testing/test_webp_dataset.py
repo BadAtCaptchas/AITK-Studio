@@ -9,14 +9,12 @@ import unittest
 from types import SimpleNamespace
 
 import torch
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image, ImageDraw, features
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from toolkit.config_modules import DatasetConfig
 from toolkit.data_loader import AiToolkitDataset
-from toolkit.encrypted_dataset import EncryptedDatasetReader
 from toolkit import image_utils
 
 
@@ -146,61 +144,16 @@ class WebPDatasetTest(unittest.TestCase):
             dataset._get_single_item(0)
         self.assertIn("alpha channel", str(caught.exception.__context__))
 
-    def test_encrypted_webp_opens_from_detached_bytes(self):
+    def test_obsolete_encrypted_dataset_marker_is_rejected(self):
         encrypted_root = os.path.join(self.root, "encrypted")
-        objects_root = os.path.join(encrypted_root, "objects")
-        os.makedirs(objects_root)
-        key = os.urandom(32)
-        aes = AESGCM(key)
-
-        image = Image.new("RGB", (11, 7), (12, 34, 56))
-        image_io = io.BytesIO()
-        image.save(image_io, format="WEBP", lossless=True)
-
-        def encrypt(data: bytes, aad: bytes):
-            nonce = os.urandom(12)
-            return {"nonce": _b64(nonce), "data": _b64(aes.encrypt(nonce, data, aad))}
-
-        object_path = "objects/media.bin"
-        with open(os.path.join(encrypted_root, object_path), "w", encoding="utf-8") as f:
-            json.dump(encrypt(image_io.getvalue(), b"aitk-encrypted-object:objects/media.bin"), f)
-
-        catalog = {
-            "version": 1,
-            "items": [
-                {
-                    "id": "webp1",
-                    "name": "private.webp",
-                    "extension": ".webp",
-                    "mimeType": "image/webp",
-                    "mediaKind": "image",
-                    "objectPath": object_path,
-                    "size": len(image_io.getvalue()),
-                    "width": 11,
-                    "height": 7,
-                    "createdAt": "2026-05-21T00:00:00Z",
-                    "updatedAt": "2026-05-21T00:00:00Z",
-                }
-            ],
-        }
-        manifest = {
-            "format": "aitk-encrypted-dataset",
-            "version": 1,
-            "crypto": {
-                "algorithm": "AES-256-GCM",
-                "kdf": {"type": "KEYFILE-SHA256", "keyLength": 32},
-            },
-            "catalog": encrypt(json.dumps(catalog).encode("utf-8"), b"aitk-encrypted-catalog:v1"),
-        }
+        os.makedirs(encrypted_root)
         with open(os.path.join(encrypted_root, ".aitk_encrypted_dataset.json"), "w", encoding="utf-8") as f:
-            json.dump(manifest, f)
-
-        reader = EncryptedDatasetReader(encrypted_root, key=key)
-        loaded = reader.open_image(reader.items[0], mode="RGB")
-        shutil.rmtree(encrypted_root)
-
-        self.assertEqual(loaded.size, (11, 7))
-        self.assertEqual(loaded.getpixel((0, 0)), (12, 34, 56))
+            json.dump({"format": "aitk-encrypted-dataset", "version": 1}, f)
+        try:
+            with self.assertRaisesRegex(ValueError, "ENCRYPTED_DATASETS_REMOVED"):
+                AiToolkitDataset(DatasetConfig(folder_path=encrypted_root), batch_size=1, sd=FakeSD())
+        finally:
+            shutil.rmtree(encrypted_root)
 
 
 if __name__ == "__main__":

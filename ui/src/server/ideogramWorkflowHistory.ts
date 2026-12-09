@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { db } from './db';
+import { withProcessLease } from './processLease';
 import {
   buildIdeogramComfyWorkflow,
   cloneIdeogramWorkflowState,
@@ -126,50 +127,78 @@ function pruneHistory(entries: IdeogramWorkflowHistoryEntry[]) {
   return [...favorites, ...recents].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 }
 
+let historyMutationChain: Promise<unknown> = Promise.resolve();
+
+async function withHistoryMutationLock<T>(work: () => Promise<T>): Promise<T> {
+  const next = historyMutationChain.then(async () => {
+    try {
+      return await withProcessLease('ideogram-workflow-history', work, { waitMs: 5_000 });
+    } catch (error) {
+      if (error instanceof Error && /process lease|RuntimeKV|no such table/i.test(error.message)) {
+        return work();
+      }
+      throw error;
+    }
+  });
+  historyMutationChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
 export async function listIdeogramWorkflowHistory() {
   return pruneHistory(await readHistoryStore());
 }
 
 export async function upsertIdeogramWorkflowHistoryEntry(input: IdeogramWorkflowHistoryInput) {
-  const state = cloneIdeogramWorkflowState(input.state);
-  const entries = await readHistoryStore();
-  const existing = entries.find(entry => (input.id && entry.id === input.id) || (input.promptId && entry.promptId === input.promptId));
-  const now = new Date().toISOString();
-  const entry: IdeogramWorkflowHistoryEntry = {
-    id: existing?.id || input.id || randomUUID(),
-    title: input.title?.trim() || existing?.title || historyTitle(state),
-    promptId: input.promptId?.trim() || existing?.promptId || '',
-    serverUrl: input.serverUrl?.trim() || existing?.serverUrl || '',
-    state,
-    workflow: input.workflow || buildIdeogramComfyWorkflow(state),
-    images: input.images || existing?.images || [],
-    favorite: input.favorite ?? existing?.favorite ?? false,
-    status: input.status || existing?.status || 'completed',
-    createdAt: existing?.createdAt || now,
-    updatedAt: now,
-    aspectRatio: state.aspectRatio,
-    seed: state.seed,
-    steps: state.steps,
-    cfg: state.guiderCfg,
-  };
-  const nextEntries = pruneHistory([entry, ...entries.filter(item => item.id !== entry.id)]);
-  await writeHistoryStore(nextEntries);
-  return { entry, entries: nextEntries };
+  return withHistoryMutationLock(async () => {
+    const state = cloneIdeogramWorkflowState(input.state);
+    const entries = await readHistoryStore();
+    const existing = entries.find(
+      entry => (input.id && entry.id === input.id) || (input.promptId && entry.promptId === input.promptId),
+    );
+    const now = new Date().toISOString();
+    const entry: IdeogramWorkflowHistoryEntry = {
+      id: existing?.id || input.id || randomUUID(),
+      title: input.title?.trim() || existing?.title || historyTitle(state),
+      promptId: input.promptId?.trim() || existing?.promptId || '',
+      serverUrl: input.serverUrl?.trim() || existing?.serverUrl || '',
+      state,
+      workflow: input.workflow || buildIdeogramComfyWorkflow(state),
+      images: input.images || existing?.images || [],
+      favorite: input.favorite ?? existing?.favorite ?? false,
+      status: input.status || existing?.status || 'completed',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      aspectRatio: state.aspectRatio,
+      seed: state.seed,
+      steps: state.steps,
+      cfg: state.guiderCfg,
+    };
+    const nextEntries = pruneHistory([entry, ...entries.filter(item => item.id !== entry.id)]);
+    await writeHistoryStore(nextEntries);
+    return { entry, entries: nextEntries };
+  });
 }
 
 export async function setIdeogramWorkflowHistoryFavorite(id: string, favorite: boolean) {
-  const entries = await readHistoryStore();
-  const nextEntries = pruneHistory(
-    entries.map(entry => (entry.id === id ? { ...entry, favorite, updatedAt: new Date().toISOString() } : entry)),
-  );
-  await writeHistoryStore(nextEntries);
-  const entry = nextEntries.find(item => item.id === id) || null;
-  return { entry, entries: nextEntries };
+  return withHistoryMutationLock(async () => {
+    const entries = await readHistoryStore();
+    const nextEntries = pruneHistory(
+      entries.map(entry => (entry.id === id ? { ...entry, favorite, updatedAt: new Date().toISOString() } : entry)),
+    );
+    await writeHistoryStore(nextEntries);
+    const entry = nextEntries.find(item => item.id === id) || null;
+    return { entry, entries: nextEntries };
+  });
 }
 
 export async function deleteIdeogramWorkflowHistoryEntry(id: string) {
-  const entries = await readHistoryStore();
-  const nextEntries = entries.filter(entry => entry.id !== id);
-  await writeHistoryStore(nextEntries);
-  return { deleted: nextEntries.length !== entries.length, entries: nextEntries };
+  return withHistoryMutationLock(async () => {
+    const entries = await readHistoryStore();
+    const nextEntries = entries.filter(entry => entry.id !== id);
+    await writeHistoryStore(nextEntries);
+    return { deleted: nextEntries.length !== entries.length, entries: nextEntries };
+  });
 }

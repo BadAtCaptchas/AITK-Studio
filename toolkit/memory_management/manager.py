@@ -106,6 +106,9 @@ class MemoryManager:
         Ordinary .to('cpu') remains a legacy parking hint; only a coordinator
         that also guarantees explicit reactivation may actually park them.
         """
+        from .manager_modules import clear_device_ring_buffers
+
+        clear_device_ring_buffers(self.process_device)
         return self._move_resident_tensors(torch.device("cpu"))
 
     def memory_managed_to(self, *args, **kwargs):

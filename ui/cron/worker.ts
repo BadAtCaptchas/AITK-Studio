@@ -1,10 +1,10 @@
 import { cleanupAuthRecords } from '../src/server/runtimeRetention';
+import { sweepOrphanedHfTokenFiles } from '../src/server/hfTokenEnv';
 import processQueue from './actions/processQueue';
 import { db, disconnectDb } from '../src/server/db';
 import { startTensorBoard, stopTensorBoard } from '../src/server/tensorboard';
 import { getTrainingFolder } from './paths';
 import { getCloudflaredConfig, startCloudflared, stopCloudflared } from '../src/server/cloudflared';
-import { purgeLegacyDurableEncryptedDatasetKeys } from '../src/server/encryptedDatasetSecrets';
 import { syncRemoteCaptionResults } from '../src/server/remoteCaptionResults';
 import { runDatasetWatchersIfDue } from '../src/server/datasetWatchers';
 import { synchronizeJobPage } from '../src/server/jobReadModel';
@@ -83,22 +83,58 @@ class CronWorker {
 }
 
 let cronWorker: CronWorker | null = null;
+let isShuttingDown = false;
+
+async function purgeRetiredEncryptedDatasetSettings() {
+  const settings = await db.settings.list();
+  let purged = 0;
+  for (const row of settings) {
+    if (row.key.startsWith('ENCRYPTED_DATASET_DURABLE_KEYS:')) {
+      await db.settings.delete(row.key);
+      purged += 1;
+    }
+  }
+  return purged;
+}
+
+async function sweepStartupHfTokens() {
+  const activeJobs = await db.jobs.list({
+    worker_id: 'local',
+    status: ['starting', 'running', 'stopping'],
+  });
+  const activeAttemptIds = new Set(
+    activeJobs
+      .map(job => job.attempt_id)
+      .filter((attemptId): attemptId is string => typeof attemptId === 'string' && attemptId.length > 0),
+  );
+  await sweepOrphanedHfTokenFiles(activeAttemptIds);
+}
 
 async function startCronWorker() {
   try {
-    const purged = await purgeLegacyDurableEncryptedDatasetKeys();
+    const purged = await purgeRetiredEncryptedDatasetSettings();
     if (purged > 0) {
-      console.warn(`Purged ${purged} legacy plaintext durable encrypted dataset key setting(s).`);
+      console.warn(`Purged ${purged} retired encrypted dataset key setting(s).`);
     }
   } catch (error) {
-    console.error('Error purging legacy durable encrypted dataset keys:', error);
+    console.error('Error purging retired encrypted dataset settings:', error);
+  }
+
+  try {
+    await sweepStartupHfTokens();
+  } catch (error) {
+    console.error('Error sweeping orphaned HF token files:', error);
+  }
+
+  if (isShuttingDown) {
+    return;
   }
 
   cronWorker = new CronWorker();
   console.log('Cron worker started with interval:', cronWorker.interval, 'ms');
 }
 
-void startCronWorker();
+const startupPromise = startCronWorker();
 
 async function startOptionalTensorBoard() {
   const trainingRoot = await getTrainingFolder();
@@ -147,8 +183,10 @@ async function shutdown(signal: NodeJS.Signals) {
     return;
   }
 
+  isShuttingDown = true;
   console.log(`Cron worker received ${signal}, shutting down...`);
   shutdownPromise = (async () => {
+    await waitWithTimeout(startupPromise.catch(() => undefined), SHUTDOWN_TIMEOUT_MS);
     if (cronWorker) {
       await waitWithTimeout(cronWorker.stop(), SHUTDOWN_TIMEOUT_MS);
     }
@@ -170,3 +208,10 @@ async function shutdown(signal: NodeJS.Signals) {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+process.on('message', (message: unknown) => {
+  if (message && typeof message === 'object' && 'type' in message && (message as { type?: unknown }).type === 'aitk-shutdown') {
+    const rawSignal = 'signal' in message ? (message as { signal?: unknown }).signal : undefined;
+    const signal: NodeJS.Signals = typeof rawSignal === 'string' && rawSignal ? (rawSignal as NodeJS.Signals) : 'SIGTERM';
+    void shutdown(signal);
+  }
+});

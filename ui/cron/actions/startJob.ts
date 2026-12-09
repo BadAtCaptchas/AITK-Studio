@@ -15,8 +15,10 @@ import { getToolkitPythonPath,assertPythonRuntimeReady } from '../../src/server/
 import { getJobTrainingRoot } from '../../src/server/trainingPaths';
 import { prepareHfTokenEnv } from '../../src/server/hfTokenEnv';
 import {
-getEncryptedDatasetsForJobConfig
-} from '../../src/server/encryptedDatasets';
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  hasObsoleteEncryptedDatasetsInJobConfig,
+} from '../../src/server/plainDatasets';
 import {
 getDirectRemoteOllamaWorkerId,
 getSecureRemoteOllamaWorkerId,
@@ -27,13 +29,11 @@ import { hostnamesFromUrls,isOfflineModeEnabled,offlineChildProcessEnv } from '.
 import { isTelemetryEnabled } from '../../src/server/telemetry';
 import { telemetryChildProcessEnv } from '../../src/utils/telemetry';
 import { trainingPhaseErrors } from '../../src/utils/trainingPhases';
-import type { EncryptedDatasetStartKey } from '../../src/types';
 
 const isWindows = process.platform === 'win32';
 const LAUNCH_LOG_FILE = 'launch.log';
 
 type StartJobOptions = {
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[];
   requireRunningQueue?: boolean;
 };
 
@@ -161,8 +161,9 @@ const startAndWatchJob = (job: Job, options: StartJobOptions = {}) => {
           hostnamesFromUrls([worker.base_url]).forEach(host => offlineAllowedHosts.add(host));
         }
       }
-      const requiredEncryptedDatasets = await getEncryptedDatasetsForJobConfig(jobConfig);
-      if (requiredEncryptedDatasets.length) throw new Error('ENCRYPTED_DATASET_MIGRATION_REQUIRED: Decrypt legacy datasets before training.');
+      if (await hasObsoleteEncryptedDatasetsInJobConfig(jobConfig)) {
+        throw new Error(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`);
+      }
       applyJobOutputIdentity(jobConfig, job);
       if (Array.isArray(jobConfig.config?.process)) {
         jobConfig.config.process.forEach((processConfig: any) => {
@@ -238,7 +239,7 @@ const startAndWatchJob = (job: Job, options: StartJobOptions = {}) => {
           ...additionalEnv,
         },
         token: hfToken,
-        tokenFilePrefix: `job-${jobID}`,
+        tokenFilePrefix: job.attempt_id ? `attempt-${job.attempt_id}` : `job-${jobID}`,
       });
       cleanupHfTokenEnv = preparedHfEnv.cleanup;
       delete preparedHfEnv.env.AITK_INTERNAL_TOKEN;
@@ -287,7 +288,11 @@ const startAndWatchJob = (job: Job, options: StartJobOptions = {}) => {
       });
 
       if (pid != null) {
-        await db.jobs.updateIf(jobID, { attempt_id: job.attempt_id ?? null, status: 'starting' }, { pid });
+        await db.jobs.updateIf(
+          jobID,
+          { attempt_id: job.attempt_id ?? null, status: ['starting', 'running', 'stopping'] },
+          { pid },
+        );
       }
       try {
         fs.writeFileSync(path.join(trainingFolder, 'pid.txt'), String(pid ?? ''), { flag: 'w' });

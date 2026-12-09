@@ -2,16 +2,14 @@
 import classNames from 'classnames';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { extractIdeogramBoxes, parseIdeogramCaption } from '@/utils/ideogramCaption';
+import { PlainThumb } from './StudioMedia';
 import type { CaptionCacheEntry, DatasetStudioItem } from './types';
-import { EncryptedThumb, PlainThumb } from './StudioMedia';
 import { itemKey, itemName, statusForCaption } from './utils';
+
 export function ThumbnailStrip({
   items,
   thumbRange,
   selectedIndex,
-  datasetName,
-  workerID,
-  encryptedKey,
   captionCache,
   onSelectIndex,
 }: {
@@ -21,9 +19,8 @@ export function ThumbnailStrip({
     end: number;
   };
   selectedIndex: number;
-  datasetName: string;
-  workerID: string;
-  encryptedKey?: CryptoKey | null;
+  datasetName?: string;
+  workerID?: string;
   captionCache: Map<string, CaptionCacheEntry>;
   onSelectIndex: (index: number) => void;
 }) {
@@ -63,16 +60,7 @@ export function ThumbnailStrip({
               )}
             >
               <div className="relative h-10 overflow-hidden bg-gray-900 sm:h-12 xl:h-[70px]">
-                {item.kind === 'plain' ? (
-                  <PlainThumb path={item.path} mediaUrl={item.mediaUrl} alt={itemName(item)} />
-                ) : (
-                  <EncryptedThumb
-                    datasetName={datasetName}
-                    workerID={workerID}
-                    cryptoKey={encryptedKey}
-                    item={item.item}
-                  />
-                )}
+                <PlainThumb path={item.path} mediaUrl={item.mediaUrl} alt={itemName(item)} />
                 {previewBoxes.length > 0 && (
                   <div className="pointer-events-none absolute inset-0">
                     {previewBoxes.map(box => (

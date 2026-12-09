@@ -9,7 +9,6 @@ import {
   Hand,
   Loader2,
   Maximize2,
-  MoreVertical,
   Trash2,
   ZoomIn,
 } from 'lucide-react';
@@ -118,9 +117,6 @@ export function StudioToolbar({
       >
         Next
         <ArrowRight className="h-4 w-4" />
-      </button>
-      <button type="button" title="More" className="flex h-9 w-9 items-center justify-center text-gray-400 hover:text-gray-100">
-        <MoreVertical className="h-5 w-5" />
       </button>
     </div>
   );

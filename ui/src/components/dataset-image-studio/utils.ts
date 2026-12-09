@@ -1,4 +1,4 @@
-import { isAudio, isImage, isTextCaption, isVideo } from '@/utils/basic';
+import { isAudio, isTextCaption, isVideo } from '@/utils/basic';
 import { getDisplayPath } from '@/utils/media';
 import {
   arrayToBox,
@@ -12,28 +12,16 @@ import { BOX_COLORS, HEX_COLOR_PATTERN } from './constants';
 import type { CaptionStatus, DatasetStudioItem } from './types';
 
 export function itemKey(item: DatasetStudioItem) {
-  return item.kind === 'plain' ? item.path : item.item.id;
+  return item.path;
 }
 
 export function itemName(item: DatasetStudioItem) {
-  if (item.kind === 'encrypted') return item.item.name;
   const displayPath = getDisplayPath(item.path);
   if (displayPath !== item.path) return displayPath;
   return item.path.split(/[\\/]/).pop() || item.path;
 }
 
 export function itemKind(item: DatasetStudioItem) {
-  if (item.kind === 'encrypted') {
-    const mediaKind = typeof item.item.mediaKind === 'string' ? item.item.mediaKind.toLowerCase() : null;
-    if (mediaKind === 'audio' || mediaKind === 'video' || mediaKind === 'image') return mediaKind;
-    const mimeType = (item.item.mimeType || '').toLowerCase();
-    if (mimeType.startsWith('audio/')) return 'audio';
-    if (mimeType.startsWith('video/')) return 'video';
-    if (isAudio(item.item.name) || isAudio(item.item.extension)) return 'audio';
-    if (isVideo(item.item.name) || isVideo(item.item.extension)) return 'video';
-    if (isImage(item.item.name) || isImage(item.item.extension)) return 'image';
-    return 'image';
-  }
   if (isTextCaption(item.path)) return 'text';
   if (isAudio(item.path)) return 'audio';
   if (isVideo(item.path)) return 'video';
@@ -41,7 +29,7 @@ export function itemKind(item: DatasetStudioItem) {
 }
 
 export function isPlainTextCaptionItem(item: DatasetStudioItem | null | undefined) {
-  return item?.kind === 'plain' && itemKind(item) === 'text';
+  return Boolean(item && itemKind(item) === 'text');
 }
 
 export function clampIndex(value: number, length: number) {

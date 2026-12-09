@@ -1,5 +1,4 @@
 'use client';
-import { configContractErrors } from '@/domain/configContract';
 import { reportWorkflowError } from '@/components/WorkflowFeedback';
 import {
   isEditableTrainingConfig,
@@ -42,12 +41,10 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 import { apiClient } from '@/utils/api';
 import type { SelectOption } from '@/types';
 import { PageNotice } from '@/components/OperatorPrimitives';
-import { getRememberedEncryptedDatasetKey, rememberEncryptedDatasetKey } from '@/utils/encryptedDatasets';
 import { normalizeDetectedCaptionExt } from '@/utils/jobDatasetDefaults';
 import {
   makeRemoteDatasetRef,
   parseRemoteDatasetRef,
-  remoteDatasetRememberKey,
   shouldImportRemoteDatasetForWorker,
 } from '@/utils/remoteDatasetRefs';
 import { AUTHENLORA_BUILTIN_CODEC_BITS } from '@/utils/authenloraCodecs';
@@ -85,7 +82,7 @@ function TrainingDraftRecovery({ draftKey, workspace }: { draftKey: string; work
   if (recovery.phase === 'recover') return (
     <section className="m-6 max-w-xl rounded-lg border border-gray-700 bg-gray-900 p-6" aria-label="Recover training draft">
       <h1 className="text-lg font-semibold">Recover unsaved training setup?</h1>
-      <p className="mt-2 text-gray-300">A draft for {recovery.stored.draft.config.config.name || 'this run'} is available from this tab. Credentials and unlocked dataset contents are not stored.</p>
+      <p className="mt-2 text-gray-300">A draft for {recovery.stored.draft.config.config.name || 'this run'} is available from this tab. Credentials are not stored.</p>
       <div className="mt-5 flex gap-3">
         <button className="rounded bg-emerald-600 px-4 py-2" onClick={() => { restoreTrainingDraft(draftKey, recovery.stored); setRecovery({ phase: 'ready' }); }}>Restore draft</button>
         <button className="rounded border border-gray-600 px-4 py-2" onClick={() => { removeStoredTrainingDraft(draftKey); setRecovery({ phase: 'ready' }); }}>Discard draft</button>
@@ -235,13 +232,7 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
     const ref = source === 'remote' ? dataset.ref || makeRemoteDatasetRef(workerID, dataset.name) : dataset.ref || '';
     return {
       value: source === 'remote' ? ref : dataset.path || datasetDisplayPath(settings.DATASETS_FOLDER, dataset.name),
-      label:
-        source === 'remote'
-          ? `${dataset.name}${dataset.encrypted ? ' (encrypted)' : ''} - ${dataset.worker_name || workerID}`
-          : dataset.encrypted
-            ? `${dataset.name} (encrypted)`
-            : dataset.name,
-      encrypted: dataset.encrypted,
+      label: source === 'remote' ? `${dataset.name} - ${dataset.worker_name || workerID}` : dataset.name,
       name: dataset.name,
       source,
       worker_id: workerID,
@@ -332,23 +323,6 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
       setJobConfig(settings.TRAINING_FOLDER, 'config.process[0].training_folder');
     }
   }, [settings, isSettingsLoaded]);
-  const copyRememberedRemoteDatasetKey = (
-    remoteRef: string,
-    imported: {
-      name: string;
-      path: string;
-    },
-  ) => {
-    const parsed = parseRemoteDatasetRef(remoteRef);
-    if (!parsed) return;
-    const remembered =
-      getRememberedEncryptedDatasetKey(remoteRef) ||
-      getRememberedEncryptedDatasetKey(remoteDatasetRememberKey(parsed.workerID, parsed.datasetName)) ||
-      getRememberedEncryptedDatasetKey(parsed.datasetName);
-    if (!remembered) return;
-    rememberEncryptedDatasetKey(imported.path, remembered);
-    rememberEncryptedDatasetKey(imported.name, remembered);
-  };
   const importRemoteDatasetForJob = async (
     remoteRef: string,
     cache: Map<
@@ -375,9 +349,7 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
         if (!importedName || !importedPath) {
           throw new Error('Remote dataset import did not return a local dataset path');
         }
-        const imported = { name: importedName, path: importedPath };
-        copyRememberedRemoteDatasetKey(remoteRef, imported);
-        return imported;
+        return { name: importedName, path: importedPath };
       });
     cache.set(remoteRef, promise);
     return promise;
@@ -407,27 +379,13 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
       for (const dataset of processConfig.datasets || []) {
         for (const field of datasetPathFields) {
           const current = (dataset as any)[field];
-          if (
-            typeof current === 'string' &&
-            shouldImportRemoteDatasetForWorker(
-              current,
-              targetWorkerID,
-              datasetOptions.find(option => option.value === current)?.encrypted === true,
-            )
-          ) {
+          if (typeof current === 'string' && shouldImportRemoteDatasetForWorker(current, targetWorkerID)) {
             const imported = await importRemoteDatasetForJob(current, importCache);
             (dataset as any)[field] = imported.path;
           } else if (Array.isArray(current)) {
             const nextValues = [];
             for (const value of current) {
-              if (
-                typeof value === 'string' &&
-                shouldImportRemoteDatasetForWorker(
-                  value,
-                  targetWorkerID,
-                  datasetOptions.find(option => option.value === value)?.encrypted === true,
-                )
-              ) {
+              if (typeof value === 'string' && shouldImportRemoteDatasetForWorker(value, targetWorkerID)) {
                 const imported = await importRemoteDatasetForJob(value, importCache);
                 nextValues.push(imported.path);
               } else {
@@ -461,13 +419,12 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
       gpuIDs,
       datasetOptions,
       unselectedDatasetPath: defaultDatasetConfig.folder_path,
+      deviceBackend: gpuData ? (gpuData.isMac ? 'mps' : 'cuda') : undefined,
       isNonImageModel: modelArchs.some(
         arch =>
           arch.name === config.config.process[0]?.model.arch &&
           (arch.group === 'audio' || arch.group === 'video' || arch.isVideoModel),
       ),
-      isDatasetUnlocked: (datasetPath, name) =>
-        Boolean(getRememberedEncryptedDatasetKey(datasetPath) || (name && getRememberedEncryptedDatasetKey(name))),
     });
   const migrationFindings = (config: JobConfig): ValidationMessage[] => {
     if (!migrationId) return [];
@@ -592,9 +549,6 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
     ...validationMessages,
     ...migrationFindings(jobConfig),
     ...validateJobBeforeSave(jobConfig),
-    ...configContractErrors(jobConfig, { deviceBackend: gpuData ? (gpuData.isMac ? 'mps' : 'cuda') : undefined }).map(
-      message => ({ level: 'error' as const, message, target: { step: 'raw', label: 'Raw configuration' } }),
-    ),
   ];
   const [focusTarget, setFocusTarget] = useState<(TrainingFieldTarget & { nonce: number }) | null>(null);
   const revealFinding = (message: ValidationMessage) => {
@@ -635,22 +589,24 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
   ];
   const trainerValue = `${jobConfig?.config.process[0].type}`;
   const handleJobTypeChange = (value: string) => {
-    const currentOption = jobTypeOptions.find(option => option.value === jobConfig?.config.process[0].type);
-    if (currentOption && currentOption.onDeactivate) {
-      setJobConfig(currentOption.onDeactivate(objectCopy(jobConfig)));
+    let next = objectCopy(jobConfig) as JobConfig;
+    const currentOption = jobTypeOptions.find(option => option.value === next?.config.process[0].type);
+    if (currentOption?.onDeactivate) {
+      next = currentOption.onDeactivate(next);
     }
     const option = jobTypeOptions.find(option => option.value === value);
     if (option) {
       if (option.onActivate) {
-        setJobConfig(option.onActivate(objectCopy(jobConfig)));
+        next = option.onActivate(next);
       }
       jobTypeOptions.forEach(opt => {
         if (opt.value !== option.value && opt.onDeactivate) {
-          setJobConfig(opt.onDeactivate(objectCopy(jobConfig)));
+          next = opt.onDeactivate(next);
         }
       });
     }
-    setJobConfig(value, 'config.process[0].type');
+    next = setNestedValue(next, value, 'config.process[0].type');
+    setJobConfig(next);
   };
   const transformAdvancedConfig = (parsed: unknown) => {
     if (!isEditableTrainingConfig(parsed))

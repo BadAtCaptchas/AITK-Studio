@@ -44,8 +44,6 @@ import {
   parseCaptionKeywordQuery,
   type CaptionKeywordMatchMode,
 } from '@/utils/captionKeywordSearch';
-import { decryptEncryptedObjectBlob } from '@/utils/encryptedDatasets';
-import { buildEncryptedObjectRequestBody } from '@/utils/encryptedObjectMediaCache';
 import { extractIdeogramBoxes, parseIdeogramCaption } from '@/utils/ideogramCaption';
 import type {
   BulkCaptionAction,
@@ -55,7 +53,7 @@ import type {
   DatasetStudioItem,
   DeleteImagesResult,
 } from './types';
-import { EncryptedThumb, PlainThumb } from './StudioMedia';
+import { PlainThumb } from './StudioMedia';
 import {
   captionResponseToText,
   clampIndex,
@@ -74,7 +72,6 @@ type ScanState = {
   error?: string;
 };
 const SCAN_CHUNK_SIZE = 160;
-const ENCRYPTED_SCAN_CONCURRENCY = 6;
 const THUMB_SIZE_CONFIG: Record<
   ThumbSize,
   {
@@ -114,7 +111,7 @@ function previewBoxesForCaption(cached?: CaptionCacheEntry) {
   return parsed.kind === 'ideogram' ? extractIdeogramBoxes(parsed.data).slice(0, 3) : [];
 }
 function itemExtension(item: DatasetStudioItem) {
-  const rawName = item.kind === 'encrypted' ? item.item.extension || item.item.name : item.path;
+  const rawName = item.path;
   const cleanName = rawName.split(/[?#]/, 1)[0];
   const fileName = cleanName.split(/[\\/]/).pop() || cleanName;
   const dotIndex = fileName.lastIndexOf('.');
@@ -148,9 +145,6 @@ function ThumbnailTile({
   index,
   selected,
   bulkSelected,
-  datasetName,
-  workerID,
-  encryptedKey,
   captionCache,
   approvedKeys,
   onSelect,
@@ -162,9 +156,6 @@ function ThumbnailTile({
   index: number;
   selected: boolean;
   bulkSelected?: boolean;
-  datasetName: string;
-  workerID: string;
-  encryptedKey?: CryptoKey | null;
   captionCache: ReadonlyMap<string, CaptionCacheEntry>;
   approvedKeys: Set<string>;
   onSelect: (index: number) => void;
@@ -218,11 +209,7 @@ function ThumbnailTile({
           className={classNames('relative overflow-hidden bg-gray-900', compact ? 'h-10 sm:h-12 xl:h-[58px]' : '')}
           style={!compact && tileSize ? { height: `${tileSize.imageHeight}px` } : undefined}
         >
-          {item.kind === 'plain' ? (
-            <PlainThumb path={item.path} mediaUrl={item.mediaUrl} alt={name} />
-          ) : (
-            <EncryptedThumb datasetName={datasetName} workerID={workerID} cryptoKey={encryptedKey} item={item.item} />
-          )}
+          <PlainThumb path={item.path} mediaUrl={item.mediaUrl} alt={name} />
           {previewBoxes.length > 0 && (
             <div className="pointer-events-none absolute inset-0">
               {previewBoxes.map(box => (
@@ -330,7 +317,6 @@ export function ImageNavigator({
   selectedIndex,
   datasetName,
   workerID,
-  encryptedKey,
   isAutoCaptioning,
   liveCaptionRefresh,
   captionCache,
@@ -349,7 +335,6 @@ export function ImageNavigator({
   selectedIndex: number;
   datasetName: string;
   workerID: string;
-  encryptedKey?: CryptoKey | null;
   isAutoCaptioning?: boolean;
   liveCaptionRefresh?: boolean;
   captionCache: ReadonlyMap<string, CaptionCacheEntry>;
@@ -432,14 +417,9 @@ export function ImageNavigator({
           status: navigatorStatusForCaption(cached?.caption || '', Boolean(cached?.loaded)),
           extension: itemExtension(item),
           mediaType: itemKind(item),
-          sizeBytes: item.kind === 'plain' ? (item.sizeBytes ?? null) : item.item.size,
-          addedAt: item.kind === 'plain' ? (item.addedAt ?? null) : item.item.createdAt,
-          captionedAt:
-            item.kind === 'plain'
-              ? (item.captionedAt ?? null)
-              : item.item.captionObjectPath
-                ? item.item.updatedAt
-                : null,
+          sizeBytes: item.sizeBytes ?? null,
+          addedAt: item.addedAt ?? null,
+          captionedAt: item.captionedAt ?? null,
           captionLength: cached?.loaded ? cached.caption.trim().length : null,
         };
       }),
@@ -727,19 +707,9 @@ export function ImageNavigator({
   );
   const scanPlainChunk = useCallback(
     async (chunk: DatasetStudioItem[], signal: AbortSignal) => {
-      const plainItems = chunk.filter(
-        (
-          item,
-        ): item is Extract<
-          DatasetStudioItem,
-          {
-            kind: 'plain';
-          }
-        > => item.kind === 'plain',
-      );
-      if (plainItems.length === 0) return 0;
-      const directItems = plainItems.filter(isPlainTextCaptionItem);
-      const sidecarItems = plainItems.filter(item => !isPlainTextCaptionItem(item));
+      if (chunk.length === 0) return 0;
+      const directItems = chunk.filter(isPlainTextCaptionItem);
+      const sidecarItems = chunk.filter(item => !isPlainTextCaptionItem(item));
       await Promise.all(
         directItems.map(async item => {
           try {
@@ -761,59 +731,9 @@ export function ImageNavigator({
           setCacheEntry(item, captionResponseToText(captions[item.path]));
         });
       }
-      return plainItems.length;
+      return chunk.length;
     },
     [setCacheEntry],
-  );
-  const scanEncryptedChunk = useCallback(
-    async (chunk: DatasetStudioItem[], signal: AbortSignal) => {
-      const encryptedItems = chunk.filter(
-        (
-          item,
-        ): item is Extract<
-          DatasetStudioItem,
-          {
-            kind: 'encrypted';
-          }
-        > => item.kind === 'encrypted',
-      );
-      if (encryptedItems.length === 0) return 0;
-      if (!encryptedKey) {
-        encryptedItems.forEach(item => setCacheEntry(item, ''));
-        return encryptedItems.length;
-      }
-      let cursor = 0;
-      let completed = 0;
-      const workerCount = Math.min(ENCRYPTED_SCAN_CONCURRENCY, encryptedItems.length);
-      await Promise.all(
-        Array.from({ length: workerCount }).map(async () => {
-          while (cursor < encryptedItems.length) {
-            if (signal.aborted) return;
-            const item = encryptedItems[cursor++];
-            let caption = '';
-            const captionPath = item.item.captionObjectPath;
-            if (captionPath) {
-              try {
-                const response = await apiClient.post(
-                  '/api/datasets/encrypted/object',
-                  buildEncryptedObjectRequestBody({ datasetName, workerID, objectPath: captionPath }),
-                  { responseType: 'blob', signal },
-                );
-                const decrypted = await decryptEncryptedObjectBlob(encryptedKey, captionPath, response.data as Blob);
-                caption = new TextDecoder().decode(decrypted);
-              } catch (error) {
-                if (signal.aborted) return;
-                console.error('Encrypted caption scan failed:', error);
-              }
-            }
-            setCacheEntry(item, caption);
-            completed += 1;
-          }
-        }),
-      );
-      return completed;
-    },
-    [datasetName, encryptedKey, setCacheEntry, workerID],
   );
   useEffect(() => {
     if (!drawerOpen || scanStartedRef.current) return;
@@ -838,8 +758,7 @@ export function ImageNavigator({
           if (controller.signal.aborted) return;
           const chunk = missingItems.slice(index, index + SCAN_CHUNK_SIZE);
           const plainCount = await scanPlainChunk(chunk, controller.signal);
-          const encryptedCount = await scanEncryptedChunk(chunk, controller.signal);
-          scanned += plainCount + encryptedCount;
+          scanned += plainCount;
           notifyCaptionCacheChange();
           setScanState({ status: 'scanning', scanned, total: items.length });
         }
@@ -860,7 +779,7 @@ export function ImageNavigator({
       }
     };
     void runScan();
-  }, [captionCache, drawerOpen, items, notifyCaptionCacheChange, scanEncryptedChunk, scanPlainChunk, setScanState]);
+  }, [captionCache, drawerOpen, items, notifyCaptionCacheChange, scanPlainChunk, setScanState]);
   useEffect(() => {
     const shouldLiveRefreshCaptions = isAutoCaptioning || liveCaptionRefresh;
     if (!shouldLiveRefreshCaptions || items.length === 0) return;
@@ -879,7 +798,6 @@ export function ImageNavigator({
       busy = true;
       try {
         await scanPlainChunk(targets, controller.signal);
-        await scanEncryptedChunk(targets, controller.signal);
         if (!controller.signal.aborted) notifyCaptionCacheChange();
       } catch (error: any) {
         if (error?.name !== 'AbortError') {
@@ -901,7 +819,6 @@ export function ImageNavigator({
     items,
     liveCaptionRefresh,
     notifyCaptionCacheChange,
-    scanEncryptedChunk,
     scanPlainChunk,
   ]);
   useEffect(() => {
@@ -1230,9 +1147,6 @@ export function ImageNavigator({
                             index={index}
                             selected={index === selectedIndex}
                             bulkSelected={selectedBulkKeys.has(itemKey(item))}
-                            datasetName={datasetName}
-                            workerID={workerID}
-                            encryptedKey={encryptedKey}
                             captionCache={captionCache}
                             approvedKeys={approvedKeys}
                             onSelect={commitIndex}
@@ -1543,9 +1457,6 @@ export function ImageNavigator({
                               index={index}
                               selected={index === selectedIndex}
                               bulkSelected={selectedBulkKeys.has(itemKey(item))}
-                              datasetName={datasetName}
-                              workerID={workerID}
-                              encryptedKey={encryptedKey}
                               captionCache={captionCache}
                               approvedKeys={approvedKeys}
                               onSelect={commitIndex}
@@ -1669,9 +1580,6 @@ export function ImageNavigator({
                   item={item}
                   index={index}
                   selected={index === selectedIndex}
-                  datasetName={datasetName}
-                  workerID={workerID}
-                  encryptedKey={encryptedKey}
                   captionCache={captionCache}
                   approvedKeys={approvedKeys}
                   onSelect={commitIndex}

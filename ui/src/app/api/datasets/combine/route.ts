@@ -1,17 +1,16 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import {
   combineDatasets,
-  datasetCombineRequestHasKeyMaterial,
   isDatasetCombineError,
   type DatasetCombineRequest,
 } from '@/server/datasetCombine';
-import { getRemoteWorker, isLocalWorker, remoteJson, withoutRemoteRedirects } from '@/server/remoteClient';
-import type { DatasetSummary } from '@/types';
-import { makeRemoteDatasetRef } from '@/utils/remoteDatasetRefs';
 import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
-
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
+import { ENCRYPTED_DATASETS_REMOVED_CODE, ENCRYPTED_DATASETS_REMOVED_MESSAGE } from '@/server/plainDatasets';
+import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
+import type { DatasetSummary } from '@/types';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
+import { makeRemoteDatasetRef } from '@/utils/remoteDatasetRefs';
 
 function decorateRemoteDataset(worker: { id: string; name: string }, dataset: DatasetSummary): DatasetSummary {
   return {
@@ -27,32 +26,27 @@ function decorateRemoteDataset(worker: { id: string; name: string }, dataset: Da
 async function postCommand(request: Request) {
   try {
     const body = assertGlobalPayload(await readJsonCommand(request)) as DatasetCombineRequest & { worker_id?: string };
+    if (
+      body.outputEncrypted ||
+      body.outputEncryptedManifest ||
+      body.outputKeyB64 ||
+      (Array.isArray(body.encryptedDatasetKeys) && body.encryptedDatasetKeys.length > 0)
+    ) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
+    }
+
     const workerID = typeof body?.worker_id === 'string' ? body.worker_id : 'local';
 
     if (!isLocalWorker(workerID)) {
       const worker = await getRemoteWorker(workerID);
-      const hasKeyMaterial = datasetCombineRequestHasKeyMaterial(body);
-      if (
-        hasKeyMaterial &&
-        !worker.base_url.toLowerCase().startsWith('https://') &&
-        process.env.AITK_ALLOW_INSECURE_REMOTE_ENCRYPTED_DATASETS !== '1'
-      ) {
-        return Response.json(
-          { error: 'Remote encrypted dataset combine requires an HTTPS worker URL.' },
-          { status: 400 },
-        );
-      }
-
       const remoteBody = { ...body, worker_id: 'local' };
-      const remoteInit: RequestInit = {
+      const remoteResult = await remoteJson<any>(worker, '/api/datasets/combine', {
         method: 'POST',
         body: JSON.stringify(remoteBody),
-      };
-      const remoteResult = await remoteJson<any>(
-        worker,
-        '/api/datasets/combine',
-        hasKeyMaterial ? withoutRemoteRedirects(remoteInit) : remoteInit,
-      );
+      });
       return Response.json({
         ...remoteResult,
         dataset: remoteResult?.dataset ? decorateRemoteDataset(worker, remoteResult.dataset) : remoteResult?.dataset,

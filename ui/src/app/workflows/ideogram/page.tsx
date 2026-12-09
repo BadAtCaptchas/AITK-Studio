@@ -4,17 +4,23 @@ import useScopedState from '@/hooks/useScopedState';
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import classNames from 'classnames';
 import {
+  ArrowDown,
+  ArrowUp,
   Clipboard,
   Code2,
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileJson2,
   History,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MousePointer2,
   Move,
+  Pipette,
   Plus,
   RefreshCw,
   Save,
@@ -23,21 +29,43 @@ import {
   Square,
   Star,
   Trash2,
+  Unlock,
+  WandSparkles,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { TopBar, MainContent } from '@/components/layout';
 import { ProgressBar, StatusBadge } from '@/components/OperatorPrimitives';
+import {
+  AUTO_BOX_PROVIDERS,
+  DEFAULT_OPENROUTER_BOX_MODEL,
+  OLLAMA_VISION_MODELS,
+  OPENROUTER_BOX_MODELS,
+} from '@/components/dataset-image-studio/constants';
+import {
+  nextAutoBoxModelForProvider,
+  type StudioBoxProvider,
+} from '@/components/dataset-image-studio/recaption';
+import useRemoteOllamaWorkers from '@/hooks/useRemoteOllamaWorkers';
 import useSettings from '@/hooks/useSettings';
 import { apiClient } from '@/utils/api';
 import {
+  IDEOGRAM_MEDIUM_OPTIONS,
+  resolveCanonicalIdeogramMedium,
+  type NormalizedBox,
+} from '@/utils/ideogramCaption';
+import { extractPaletteFromImage } from '@/utils/imagePalette';
+import {
+  addIdeogramWorkflowElement,
   buildIdeogramComfyWorkflow,
   cloneIdeogramWorkflowState,
   DEFAULT_IDEOGRAM_WORKFLOW_STATE,
   closestIdeogramAspectRatio,
+  duplicateIdeogramWorkflowElement,
   IDEOGRAM_ASPECT_RATIOS,
   IDEOGRAM4_QUALITY_PRESETS,
+  moveIdeogramWorkflowElement,
   parseIdeogramAspectRatio,
   parseIdeogramComfyWorkflow,
   serializeIdeogramWorkflowPrompt,
@@ -630,14 +658,94 @@ function PaletteEditor({
   );
 }
 
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not load canvas image for inspection.'));
+    img.src = src;
+  });
+}
+
+async function objectUrlToJpegDataUrl(src: string, maxDimension = 1536): Promise<string> {
+  const img = await loadHtmlImage(src);
+  const naturalW = img.naturalWidth || img.width;
+  const naturalH = img.naturalHeight || img.height;
+  if (!naturalW || !naturalH) {
+    throw new Error('Image has invalid dimensions.');
+  }
+  const scale = Math.min(1, maxDimension / Math.max(naturalW, naturalH));
+  const width = Math.max(1, Math.round(naturalW * scale));
+  const height = Math.max(1, Math.round(naturalH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context is unavailable.');
+  ctx.drawImage(img, 0, 0, width, height);
+  return canvas.toDataURL('image/jpeg', 0.92);
+}
+
+function remapIndexSetOnRemove(set: Set<number>, removedIndex: number): Set<number> {
+  const next = new Set<number>();
+  set.forEach(idx => {
+    if (idx < removedIndex) next.add(idx);
+    else if (idx > removedIndex) next.add(idx - 1);
+  });
+  return next;
+}
+
+function remapIndexSetOnInsert(set: Set<number>, insertedIndex: number): Set<number> {
+  const next = new Set<number>();
+  set.forEach(idx => {
+    next.add(idx >= insertedIndex ? idx + 1 : idx);
+  });
+  return next;
+}
+
+function remapIndexSetOnMove(set: Set<number>, fromIndex: number, toIndex: number): Set<number> {
+  if (fromIndex === toIndex) return set;
+  const next = new Set<number>();
+  set.forEach(idx => {
+    if (idx === fromIndex) {
+      next.add(toIndex);
+    } else if (fromIndex < toIndex && idx > fromIndex && idx <= toIndex) {
+      next.add(idx - 1);
+    } else if (fromIndex > toIndex && idx >= toIndex && idx < fromIndex) {
+      next.add(idx + 1);
+    } else {
+      next.add(idx);
+    }
+  });
+  return next;
+}
+
 export default function IdeogramWorkflowBuilderPage() {
   const { settings } = useSettings();
+  const { workers: remoteOllamaWorkers } = useRemoteOllamaWorkers();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const historyInputRef = useRef<HTMLInputElement | null>(null);
   const canvasViewportRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const generationAbortRef = useRef(false);
+  const activeGenerationRunIdRef = useRef(0);
+  const generationAbortControllerRef = useRef<AbortController | null>(null);
   const objectUrlsRef = useRef<string[]>([]);
   const importedImageUrlRef = useRef<string>('');
 
@@ -675,6 +783,26 @@ export default function IdeogramWorkflowBuilderPage() {
   const [historyMessage, setHistoryMessage] = useState('');
   const [activeHistoryId, setActiveHistoryId] = useState('');
   const [nowTick, setNowTick] = useState(Date.now());
+  const [hiddenElementIndexes, setHiddenElementIndexes] = useState<Set<number>>(() => new Set());
+  const [lockedElementIndexes, setLockedElementIndexes] = useState<Set<number>>(() => new Set());
+  const [draftDrawBox, setDraftDrawBox] = useState<NormalizedBox | null>(null);
+  const [deconstructProvider, setDeconstructProvider] = useState<StudioBoxProvider>('openrouter');
+  const [deconstructModel, setDeconstructModel] = useState(DEFAULT_OPENROUTER_BOX_MODEL);
+  const [deconstructRemoteWorkerId, setDeconstructRemoteWorkerId] = useState('');
+  const [isDeconstructing, setIsDeconstructing] = useState(false);
+  const [isExtractingPalette, setIsExtractingPalette] = useState(false);
+  const [deconstructMessage, setDeconstructMessage] = useState('');
+
+  const remoteWorkerOptions = useMemo(
+    () => remoteOllamaWorkers.filter(worker => worker.enabled).map(worker => ({ value: worker.id, label: worker.name })),
+    [remoteOllamaWorkers],
+  );
+  const canonicalStyleMedium = useMemo(
+    () =>
+      resolveCanonicalIdeogramMedium(state.style.medium) ??
+      (state.style.artStyle?.trim() && !state.style.photo.trim() ? 'illustration' : 'photograph'),
+    [state.style.artStyle, state.style.medium, state.style.photo],
+  );
 
   const workflow = useMemo(() => buildIdeogramComfyWorkflow(state), [state]);
   const workflowJson = useMemo(() => JSON.stringify(workflow, null, 2), [workflow]);
@@ -835,6 +963,8 @@ export default function IdeogramWorkflowBuilderPage() {
 
   useEffect(() => {
     return () => {
+      activeGenerationRunIdRef.current += 1;
+      generationAbortControllerRef.current?.abort();
       wsRef.current?.close();
       clearResultObjectUrls();
       if (importedImageUrlRef.current) URL.revokeObjectURL(importedImageUrlRef.current);
@@ -914,7 +1044,29 @@ export default function IdeogramWorkflowBuilderPage() {
     });
   };
 
+  const setStyleMedium = (medium: string) => {
+    const canonicalNext = resolveCanonicalIdeogramMedium(medium) ?? 'photograph';
+    updateState(current => {
+      const canonicalPrev =
+        resolveCanonicalIdeogramMedium(current.style.medium) ??
+        (current.style.artStyle?.trim() && !current.style.photo.trim() ? 'illustration' : 'photograph');
+      const nextStyle = { ...current.style, medium: canonicalNext };
+      if (canonicalNext === 'photograph' && canonicalPrev !== 'photograph') {
+        if (!nextStyle.photo.trim() && nextStyle.artStyle?.trim()) {
+          nextStyle.photo = nextStyle.artStyle;
+        }
+      } else if (canonicalNext !== 'photograph' && canonicalPrev === 'photograph') {
+        if (!nextStyle.artStyle?.trim() && nextStyle.photo.trim()) {
+          nextStyle.artStyle = nextStyle.photo;
+        }
+      }
+      current.style = nextStyle;
+      return current;
+    });
+  };
+
   const updateSelectedElement = (updater: (element: IdeogramWorkflowElement) => IdeogramWorkflowElement) => {
+    if (lockedElementIndexes.has(selectedElementIndex)) return;
     updateState(current => {
       if (!current.elements[selectedElementIndex]) return current;
       current.elements[selectedElementIndex] = updater({ ...current.elements[selectedElementIndex] });
@@ -922,40 +1074,87 @@ export default function IdeogramWorkflowBuilderPage() {
     });
   };
 
-  const addElement = (type: 'obj' | 'text') => {
+  const addElement = (type: 'obj' | 'text', box?: NormalizedBox) => {
     updateState(current => {
-      const index = current.elements.length;
-      const offset = Math.min(120 + index * 45, 360);
-      current.elements.push(
-        type === 'text'
-          ? {
-              type: 'text',
-              bbox: [offset, 180, offset + 150, 820],
-              text: 'NEW TEXT',
-              desc: 'Visible text layer',
-              color_palette: ['#22D3EE'],
-            }
-          : {
-              type: 'obj',
-              bbox: [offset + 120, 220, offset + 420, 800],
-              desc: 'Visible object',
-              color_palette: ['#F59E0B'],
-            },
-      );
-      setSelectedElementIndex(index);
-      return current;
+      const added = addIdeogramWorkflowElement(current, type, box);
+      setSelectedElementIndex(added.index);
+      return added.state;
     });
     setActiveTool('select');
   };
 
+  const deleteElementAt = useCallback(
+    (targetIndex: number) => {
+      if (lockedElementIndexes.has(targetIndex)) return;
+      updateState(current => {
+        if (!current.elements[targetIndex]) return current;
+        current.elements.splice(targetIndex, 1);
+        setSelectedElementIndex(index => {
+          if (current.elements.length === 0) return 0;
+          if (index === targetIndex) return Math.max(0, Math.min(index, current.elements.length - 1));
+          if (index > targetIndex) return index - 1;
+          return index;
+        });
+        return current;
+      });
+      setHiddenElementIndexes(prev => remapIndexSetOnRemove(prev, targetIndex));
+      setLockedElementIndexes(prev => remapIndexSetOnRemove(prev, targetIndex));
+    },
+    [lockedElementIndexes, updateState],
+  );
+
   const deleteSelectedElement = useCallback(() => {
-    updateState(current => {
-      if (!current.elements[selectedElementIndex]) return current;
-      current.elements.splice(selectedElementIndex, 1);
-      setSelectedElementIndex(index => Math.max(0, Math.min(index, current.elements.length - 1)));
-      return current;
+    deleteElementAt(selectedElementIndex);
+  }, [deleteElementAt, selectedElementIndex]);
+
+  const duplicateElementAt = useCallback(
+    (targetIndex: number) => {
+      updateState(current => {
+        if (!current.elements[targetIndex]) return current;
+        const duplicated = duplicateIdeogramWorkflowElement(current, targetIndex);
+        setSelectedElementIndex(duplicated.index);
+        return duplicated.state;
+      });
+      const insertAt = targetIndex + 1;
+      setHiddenElementIndexes(prev => remapIndexSetOnInsert(prev, insertAt));
+      setLockedElementIndexes(prev => remapIndexSetOnInsert(prev, insertAt));
+    },
+    [updateState],
+  );
+
+  const moveElementAt = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      if (fromIndex === toIndex || toIndex < 0 || toIndex >= state.elements.length) return;
+      setState(current => moveIdeogramWorkflowElement(current, fromIndex, toIndex));
+      setHiddenElementIndexes(prev => remapIndexSetOnMove(prev, fromIndex, toIndex));
+      setLockedElementIndexes(prev => remapIndexSetOnMove(prev, fromIndex, toIndex));
+      setSelectedElementIndex(current => {
+        if (current === fromIndex) return toIndex;
+        if (fromIndex < toIndex && current > fromIndex && current <= toIndex) return current - 1;
+        if (fromIndex > toIndex && current >= toIndex && current < fromIndex) return current + 1;
+        return current;
+      });
+    },
+    [state.elements.length],
+  );
+
+  const toggleElementHidden = useCallback((targetIndex: number) => {
+    setHiddenElementIndexes(prev => {
+      const next = new Set(prev);
+      if (next.has(targetIndex)) next.delete(targetIndex);
+      else next.add(targetIndex);
+      return next;
     });
-  }, [selectedElementIndex, updateState]);
+  }, []);
+
+  const toggleElementLocked = useCallback((targetIndex: number) => {
+    setLockedElementIndexes(prev => {
+      const next = new Set(prev);
+      if (next.has(targetIndex)) next.delete(targetIndex);
+      else next.add(targetIndex);
+      return next;
+    });
+  }, []);
 
   const randomSeed = () => {
     updateState(current => {
@@ -1063,6 +1262,8 @@ export default function IdeogramWorkflowBuilderPage() {
     setState(result.state);
     setPreflight(null);
     setSelectedElementIndex(0);
+    setHiddenElementIndexes(new Set());
+    setLockedElementIndexes(new Set());
     setImportMessage(result.warnings.length > 0 ? `${message} Warnings: ${result.warnings.join(' ')}` : message);
   };
 
@@ -1109,6 +1310,75 @@ export default function IdeogramWorkflowBuilderPage() {
     };
     image.src = objectUrl;
   };
+
+  const extractCanvasPalette = useCallback(async () => {
+    if (!canvasImage || isExtractingPalette) return;
+    setIsExtractingPalette(true);
+    setDeconstructMessage('');
+    try {
+      const img = await loadHtmlImage(canvasImage.objectUrl);
+      const extraction = extractPaletteFromImage(img, 8);
+      const colors = extraction.swatches.map(swatch => swatch.color);
+      if (colors.length === 0) {
+        setDeconstructMessage('No dominant colors could be extracted from the canvas image.');
+        return;
+      }
+      setStyleField('colorPalette', colors);
+      setDeconstructMessage(`Extracted ${colors.length} CIELAB palette colors from ${filenameBase(canvasImage.filename)}.`);
+    } catch (error) {
+      setDeconstructMessage(error instanceof Error ? error.message : 'Palette extraction failed.');
+    } finally {
+      setIsExtractingPalette(false);
+    }
+  }, [canvasImage, isExtractingPalette]);
+
+  const deconstructCanvasImage = useCallback(async () => {
+    if (!canvasImage || isDeconstructing) return;
+    setIsDeconstructing(true);
+    setDeconstructMessage('');
+    try {
+      const imageDataUrl = await objectUrlToJpegDataUrl(canvasImage.objectUrl, 1536);
+      const response = await apiClient.post(
+        '/api/workflows/ideogram/deconstruct',
+        {
+          imageDataUrl,
+          provider: deconstructProvider,
+          model: deconstructModel,
+          remoteWorkerId: deconstructRemoteWorkerId,
+        },
+        { timeout: 0 },
+      );
+      if (!isRecord(response.data?.state)) {
+        throw new Error('Deconstruct endpoint did not return a valid workflow state.');
+      }
+      const nextState = cloneIdeogramWorkflowState(response.data.state as IdeogramWorkflowState);
+      if (nextState.style.colorPalette.length === 0) {
+        try {
+          const img = await loadHtmlImage(canvasImage.objectUrl);
+          const extraction = extractPaletteFromImage(img, 8);
+          if (extraction.swatches.length > 0) {
+            nextState.style.colorPalette = extraction.swatches.map(swatch => swatch.color);
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+      setState(nextState);
+      setPreflight(null);
+      setSelectedElementIndex(0);
+      setHiddenElementIndexes(new Set());
+      setLockedElementIndexes(new Set());
+      setDeconstructMessage(
+        `Deconstructed ${nextState.elements.length} region${nextState.elements.length === 1 ? '' : 's'} with ${response.data?.model || deconstructModel}.`,
+      );
+    } catch (error: any) {
+      setDeconstructMessage(
+        error?.response?.data?.error || (error instanceof Error ? error.message : 'Auto deconstruction failed.'),
+      );
+    } finally {
+      setIsDeconstructing(false);
+    }
+  }, [canvasImage, deconstructModel, deconstructProvider, deconstructRemoteWorkerId, isDeconstructing]);
 
   const fetchResultImages = useCallback(
     async (images: ComfyImageRef[], serverUrlOverride?: string) => {
@@ -1185,11 +1455,14 @@ export default function IdeogramWorkflowBuilderPage() {
         workflowSnapshot: Record<string, unknown>;
         serverUrlSnapshot: string;
       },
+      runId: number,
+      signal: AbortSignal,
     ) => {
       for (let attempt = 0; attempt < 240; attempt += 1) {
-        if (generationAbortRef.current) return;
+        if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
         try {
           const result = await importHistory(promptId, { quietNotFound: true });
+          if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
           const images = Array.isArray(result?.images) ? result.images : [];
           const status = isRecord(result?.status) ? result.status : {};
           if (status.status_str === 'error') {
@@ -1199,6 +1472,7 @@ export default function IdeogramWorkflowBuilderPage() {
               images,
               status: 'error',
             });
+            if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
             setGeneration(current => ({
               ...current,
               status: 'error',
@@ -1214,6 +1488,7 @@ export default function IdeogramWorkflowBuilderPage() {
               images,
               status: 'completed',
             });
+            if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
             setGeneration(current => ({
               ...current,
               status: 'completed',
@@ -1223,6 +1498,7 @@ export default function IdeogramWorkflowBuilderPage() {
             return;
           }
         } catch (error: any) {
+          if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
           if (error.response?.status !== 404) {
             setGeneration(current => ({
               ...current,
@@ -1233,14 +1509,16 @@ export default function IdeogramWorkflowBuilderPage() {
             return;
           }
         }
-        await new Promise(resolve => window.setTimeout(resolve, 1500));
+        await abortableDelay(1500, signal);
       }
+      if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
       await saveWorkflowHistoryEntry({
         ...snapshot,
         promptId,
         images: [],
         status: 'error',
       });
+      if (signal.aborted || activeGenerationRunIdRef.current !== runId) return;
       setGeneration(current => ({
         ...current,
         status: 'error',
@@ -1252,9 +1530,9 @@ export default function IdeogramWorkflowBuilderPage() {
   );
 
   const connectProgressSocket = useCallback(
-    (clientId: string) =>
+    (clientId: string, runId: number) =>
       new Promise<void>(resolve => {
-        if (!serverUrl) {
+        if (!serverUrl || activeGenerationRunIdRef.current !== runId) {
           resolve();
           return;
         }
@@ -1276,6 +1554,7 @@ export default function IdeogramWorkflowBuilderPage() {
             resolve();
           };
           socket.onmessage = event => {
+            if (activeGenerationRunIdRef.current !== runId) return;
             try {
               const payload = JSON.parse(event.data);
               const type = payload?.type;
@@ -1328,7 +1607,12 @@ export default function IdeogramWorkflowBuilderPage() {
       setSettingsMessage('External ComfyUI URL is required.');
       return;
     }
-    generationAbortRef.current = false;
+    activeGenerationRunIdRef.current += 1;
+    const runId = activeGenerationRunIdRef.current;
+    generationAbortControllerRef.current?.abort();
+    const abortController = new AbortController();
+    generationAbortControllerRef.current = abortController;
+
     const clientId = crypto.randomUUID();
     const stateSnapshot = cloneIdeogramWorkflowState(state);
     const workflowSnapshot = buildIdeogramComfyWorkflow(stateSnapshot);
@@ -1344,8 +1628,8 @@ export default function IdeogramWorkflowBuilderPage() {
       elapsedStart: Date.now(),
       message: 'Connecting to ComfyUI progress stream',
     });
-    await connectProgressSocket(clientId);
-    if (generationAbortRef.current) return;
+    await connectProgressSocket(clientId, runId);
+    if (abortController.signal.aborted || activeGenerationRunIdRef.current !== runId) return;
     try {
       const response = await apiClient.post('/api/comfy/external/prompt', {
         server_url: serverUrlSnapshot,
@@ -1353,6 +1637,7 @@ export default function IdeogramWorkflowBuilderPage() {
         workflow: workflowSnapshot,
         clientId,
       });
+      if (abortController.signal.aborted || activeGenerationRunIdRef.current !== runId) return;
       const promptId = response.data?.promptId || '';
       await saveWorkflowHistoryEntry({
         stateSnapshot,
@@ -1362,6 +1647,7 @@ export default function IdeogramWorkflowBuilderPage() {
         images: [],
         status: 'queued',
       });
+      if (abortController.signal.aborted || activeGenerationRunIdRef.current !== runId) return;
       setGeneration(current => ({
         ...current,
         status: 'queued',
@@ -1369,8 +1655,14 @@ export default function IdeogramWorkflowBuilderPage() {
         queuePosition: response.data?.queueNumber == null ? current.queuePosition : String(response.data.queueNumber),
         message: 'Queued in ComfyUI',
       }));
-      void pollHistoryUntilComplete(promptId, { stateSnapshot, workflowSnapshot, serverUrlSnapshot });
+      void pollHistoryUntilComplete(
+        promptId,
+        { stateSnapshot, workflowSnapshot, serverUrlSnapshot },
+        runId,
+        abortController.signal,
+      );
     } catch (error: any) {
+      if (abortController.signal.aborted || activeGenerationRunIdRef.current !== runId) return;
       const preflightResult = error.response?.data?.preflight;
       if (preflightResult) setPreflight(preflightResult);
       setGeneration(current => ({
@@ -1390,7 +1682,8 @@ export default function IdeogramWorkflowBuilderPage() {
   ]);
 
   const cancelGeneration = useCallback(async () => {
-    generationAbortRef.current = true;
+    activeGenerationRunIdRef.current += 1;
+    generationAbortControllerRef.current?.abort();
     wsRef.current?.close();
     const promptId = generation.promptId;
     const stateSnapshot = activeHistoryEntry?.state
@@ -1513,37 +1806,71 @@ export default function IdeogramWorkflowBuilderPage() {
 
   const onCanvasPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (activeTool !== 'object' && activeTool !== 'text') return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / rect.width) * 1000;
-    const y = ((event.clientY - rect.top) / rect.height) * 1000;
-    updateState(current => {
-      const index = current.elements.length;
-      current.elements.push(
-        activeTool === 'text'
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const canvas = event.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    const pointerId = event.pointerId;
+    const drawType: 'obj' | 'text' = activeTool === 'text' ? 'text' : 'obj';
+    const startX = clampNormRange(((event.clientX - rect.left) / rect.width) * 1000, 0, 1000);
+    const startY = clampNormRange(((event.clientY - rect.top) / rect.height) * 1000, 0, 1000);
+
+    canvas.setPointerCapture(pointerId);
+    let latestBox: NormalizedBox | null = null;
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const curX = clampNormRange(((moveEvent.clientX - rect.left) / rect.width) * 1000, 0, 1000);
+      const curY = clampNormRange(((moveEvent.clientY - rect.top) / rect.height) * 1000, 0, 1000);
+      const x1 = Math.round(Math.min(startX, curX));
+      const y1 = Math.round(Math.min(startY, curY));
+      const x2 = Math.round(Math.max(startX, curX));
+      const y2 = Math.round(Math.max(startY, curY));
+      if (x2 - x1 >= MIN_BOX_SPAN && y2 - y1 >= MIN_BOX_SPAN) {
+        latestBox = { y1, x1, y2, x2 };
+        setDraftDrawBox(latestBox);
+      } else {
+        latestBox = null;
+        setDraftDrawBox(null);
+      }
+    };
+
+    const finishDraw = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finishDraw);
+      window.removeEventListener('pointercancel', finishDraw);
+      if (canvas.hasPointerCapture(pointerId)) {
+        canvas.releasePointerCapture(pointerId);
+      }
+      setDraftDrawBox(null);
+
+      const fallbackBox: NormalizedBox =
+        drawType === 'text'
           ? {
-              type: 'text',
-              bbox: [Math.max(0, y - 60), Math.max(0, x - 180), Math.min(1000, y + 40), Math.min(1000, x + 180)],
-              text: 'TEXT',
-              desc: 'Visible text',
-              color_palette: ['#22D3EE'],
+              y1: Math.round(clampNormRange(startY - 60, 0, 900)),
+              x1: Math.round(clampNormRange(startX - 180, 0, 640)),
+              y2: Math.round(clampNormRange(startY + 40, 100, 1000)),
+              x2: Math.round(clampNormRange(startX + 180, 360, 1000)),
             }
           : {
-              type: 'obj',
-              bbox: [Math.max(0, y - 100), Math.max(0, x - 140), Math.min(1000, y + 160), Math.min(1000, x + 140)],
-              desc: 'Visible object',
-              color_palette: ['#F59E0B'],
-            },
-      );
-      setSelectedElementIndex(index);
-      return current;
-    });
-    setActiveTool('select');
+              y1: Math.round(clampNormRange(startY - 100, 0, 740)),
+              x1: Math.round(clampNormRange(startX - 140, 0, 720)),
+              y2: Math.round(clampNormRange(startY + 160, 260, 1000)),
+              x2: Math.round(clampNormRange(startX + 140, 280, 1000)),
+            };
+      addElement(drawType, latestBox ?? fallbackBox);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finishDraw, { once: true });
+    window.addEventListener('pointercancel', finishDraw, { once: true });
   };
 
   const nudgeSelectedElement = useCallback(
     (dx: number, dy: number) => {
       const element = state.elements[selectedElementIndex];
-      if (!element) return;
+      if (!element || lockedElementIndexes.has(selectedElementIndex)) return;
       const [y1, x1, y2, x2] = element.bbox;
       const spanX = x2 - x1;
       const spanY = y2 - y1;
@@ -1558,7 +1885,7 @@ export default function IdeogramWorkflowBuilderPage() {
         }),
       );
     },
-    [selectedElementIndex, state.elements],
+    [lockedElementIndexes, selectedElementIndex, state.elements],
   );
 
   const handleCanvasWheel = useCallback((event: WheelEvent) => {
@@ -1681,6 +2008,7 @@ export default function IdeogramWorkflowBuilderPage() {
     const startElement = state.elements[elementIndex];
     if (!canvas || !startElement) return;
     setSelectedElementIndex(elementIndex);
+    if (lockedElementIndexes.has(elementIndex)) return;
     const canvasRect = canvas.getBoundingClientRect();
     const startX = event.clientX;
     const startY = event.clientY;
@@ -1983,12 +2311,30 @@ export default function IdeogramWorkflowBuilderPage() {
               <Field label="Style / Aesthetic">
                 <TextInput value={state.style.aesthetics} onChange={value => setStyleField('aesthetics', value)} />
               </Field>
-              <Field label="Camera / Medium">
-                <div className="grid grid-cols-1 gap-2">
-                  <TextInput value={state.style.photo} onChange={value => setStyleField('photo', value)} />
-                  <TextInput value={state.style.medium} onChange={value => setStyleField('medium', value)} />
-                </div>
+              <Field label="Medium">
+                <Select
+                  value={canonicalStyleMedium}
+                  onChange={setStyleMedium}
+                  options={[...IDEOGRAM_MEDIUM_OPTIONS]}
+                />
               </Field>
+              {canonicalStyleMedium === 'photograph' ? (
+                <Field label="Photographic Qualities (photo)">
+                  <TextInput
+                    value={state.style.photo}
+                    onChange={value => setStyleField('photo', value)}
+                    placeholder="35mm lens, shallow depth of field, natural film grain"
+                  />
+                </Field>
+              ) : (
+                <Field label="Art Style (art_style)">
+                  <TextInput
+                    value={state.style.artStyle || ''}
+                    onChange={value => setStyleField('artStyle', value)}
+                    placeholder="Clean vector shapes, painterly brushwork, octane shader..."
+                  />
+                </Field>
+              )}
               <Field label="Lighting">
                 <TextInput value={state.style.lighting} onChange={value => setStyleField('lighting', value)} />
               </Field>
@@ -2005,6 +2351,80 @@ export default function IdeogramWorkflowBuilderPage() {
                 colors={state.style.colorPalette}
                 onChange={colors => setStyleField('colorPalette', colors)}
               />
+
+              {canvasImage ? (
+                <section className="space-y-2 rounded-md border border-brand-900/60 bg-brand-950/15 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-brand-100">
+                      Reference: {filenameBase(canvasImage.filename)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isExtractingPalette}
+                      onClick={() => void extractCanvasPalette()}
+                      className="inline-flex items-center gap-1 rounded border border-gray-800 bg-gray-950 px-2 py-1 text-[11px] text-brand-200 hover:border-brand-700 disabled:opacity-50"
+                    >
+                      {isExtractingPalette ? <Loader2 className="h-3 w-3 animate-spin" /> : <Pipette className="h-3 w-3" />}
+                      Extract Palette
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={deconstructProvider}
+                      onChange={event => {
+                        const nextProvider = event.target.value as StudioBoxProvider;
+                        setDeconstructProvider(nextProvider);
+                        setDeconstructModel(current => nextAutoBoxModelForProvider(nextProvider, current));
+                      }}
+                      className="h-8 rounded border border-gray-800 bg-gray-950 px-2 text-xs text-gray-100 outline-none focus:border-brand-700"
+                    >
+                      {AUTO_BOX_PROVIDERS.map(provider => (
+                        <option key={provider.value} value={provider.value}>
+                          {provider.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={deconstructModel}
+                      list={`workflow-deconstruct-models-${deconstructProvider}`}
+                      onChange={event => setDeconstructModel(event.target.value)}
+                      className="h-8 rounded border border-gray-800 bg-gray-950 px-2 text-xs text-gray-100 outline-none focus:border-brand-700"
+                    />
+                    <datalist id={`workflow-deconstruct-models-${deconstructProvider}`}>
+                      {(deconstructProvider === 'openrouter' ? OPENROUTER_BOX_MODELS : OLLAMA_VISION_MODELS).map(model => (
+                        <option key={model.value} value={model.value}>
+                          {model.label}
+                        </option>
+                      ))}
+                    </datalist>
+                  </div>
+                  {deconstructProvider === 'remote_ollama' ? (
+                    <select
+                      value={deconstructRemoteWorkerId}
+                      onChange={event => setDeconstructRemoteWorkerId(event.target.value)}
+                      className="h-8 w-full rounded border border-gray-800 bg-gray-950 px-2 text-xs text-gray-100 outline-none focus:border-brand-700"
+                    >
+                      <option value="">Select Remote Ollama endpoint…</option>
+                      {remoteWorkerOptions.map(worker => (
+                        <option key={worker.value} value={worker.value}>
+                          {worker.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  <ActionButton
+                    tone="cyan"
+                    disabled={isDeconstructing || (deconstructProvider === 'remote_ollama' && !deconstructRemoteWorkerId)}
+                    onClick={() => void deconstructCanvasImage()}
+                  >
+                    {isDeconstructing ? <Loader2 className="h-4 w-4 animate-spin" /> : <WandSparkles className="h-4 w-4" />}
+                    {isDeconstructing ? 'Deconstructing…' : 'Auto Deconstruct Image'}
+                  </ActionButton>
+                  {deconstructMessage ? (
+                    <div className="text-[11px] leading-4 text-gray-300">{deconstructMessage}</div>
+                  ) : null}
+                </section>
+              ) : null}
 
               <Field label="Quality Preset" detail={`default ${selectedPreset.steps} steps`}>
                 <div className="grid grid-cols-3 overflow-hidden rounded-md border border-gray-800">
@@ -2336,19 +2756,33 @@ export default function IdeogramWorkflowBuilderPage() {
                         </button>
                       </>
                     ) : null}
+                    {draftDrawBox ? (
+                      <div
+                        className="pointer-events-none absolute z-30 border-2 border-dashed border-brand-300 bg-brand-400/15"
+                        style={{
+                          left: `${draftDrawBox.x1 / 10}%`,
+                          top: `${draftDrawBox.y1 / 10}%`,
+                          width: `${Math.max(1, draftDrawBox.x2 - draftDrawBox.x1) / 10}%`,
+                          height: `${Math.max(1, draftDrawBox.y2 - draftDrawBox.y1) / 10}%`,
+                        }}
+                      />
+                    ) : null}
                     {state.elements.map((element, index) => {
+                      if (hiddenElementIndexes.has(index)) return null;
                       const selected = index === selectedElementIndex;
+                      const locked = lockedElementIndexes.has(index);
                       const color = element.color_palette?.[0] || (element.type === 'text' ? '#22D3EE' : '#F59E0B');
                       return (
                         <div
                           key={`${element.type}-${index}`}
                           data-box-node="true"
                           className={classNames(
-                            'absolute cursor-move select-none border-2',
+                            'absolute select-none border-2',
+                            locked ? 'cursor-default' : 'cursor-move',
                             selected ? 'z-20' : 'z-10',
                           )}
                           style={{ ...boxStyle(element), borderColor: selected ? color : `${color}B8` }}
-                          onPointerDown={event => startBoxDrag(event, index, activeTool === 'move' ? 'move' : 'move')}
+                          onPointerDown={event => startBoxDrag(event, index, 'move')}
                         >
                           <button
                             type="button"
@@ -2367,8 +2801,9 @@ export default function IdeogramWorkflowBuilderPage() {
                               style={{ backgroundColor: color }}
                             />
                             <span className="truncate">{element.type === 'text' ? 'Text' : 'Object'}</span>
+                            {locked ? <Lock className="h-3 w-3 flex-none text-amber-300" /> : null}
                           </button>
-                          {selected ? (
+                          {selected && !locked ? (
                             <>
                               {BOX_RESIZE_HANDLES.map(handle => (
                                 <button
@@ -2602,27 +3037,92 @@ export default function IdeogramWorkflowBuilderPage() {
                     </pre>
                   </details>
                   <section className="rounded-md border border-gray-800 bg-gray-950 p-3">
-                    <h2 className="mb-2 text-sm font-semibold text-gray-100">Elements</h2>
+                    <h2 className="mb-2 text-sm font-semibold text-gray-100">Elements ({state.elements.length})</h2>
                     <div className="divide-y divide-gray-900">
-                      {state.elements.map((element, index) => (
-                        <button
-                          key={`${element.type}-${index}`}
-                          type="button"
-                          onClick={() => setSelectedElementIndex(index)}
-                          className={classNames(
-                            'flex w-full min-w-0 items-center gap-2 px-1 py-2 text-left text-xs',
-                            index === selectedElementIndex ? 'text-brand-100' : 'text-gray-400',
-                          )}
-                        >
-                          <span
-                            className="h-2.5 w-2.5 flex-none rounded-full"
-                            style={{ backgroundColor: element.color_palette?.[0] || '#64748B' }}
-                          />
-                          <span className="min-w-0 flex-1 truncate">
-                            {element.type}: {elementLabel(element)}
-                          </span>
-                        </button>
-                      ))}
+                      {state.elements.map((element, index) => {
+                        const hidden = hiddenElementIndexes.has(index);
+                        const locked = lockedElementIndexes.has(index);
+                        return (
+                          <div
+                            key={`${element.type}-${index}`}
+                            className={classNames(
+                              'flex items-center gap-1 py-1.5 text-xs',
+                              hidden && 'opacity-50',
+                            )}
+                          >
+                            <button
+                              type="button"
+                              title={hidden ? 'Show element' : 'Hide element'}
+                              onClick={() => toggleElementHidden(index)}
+                              className="flex h-6 w-6 flex-none items-center justify-center rounded text-gray-400 hover:bg-gray-900 hover:text-gray-100"
+                            >
+                              {hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedElementIndex(index)}
+                              className={classNames(
+                                'flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left',
+                                index === selectedElementIndex ? 'font-medium text-brand-100' : 'text-gray-400 hover:text-gray-200',
+                              )}
+                            >
+                              <span
+                                className="h-2.5 w-2.5 flex-none rounded-full"
+                                style={{ backgroundColor: element.color_palette?.[0] || '#64748B' }}
+                              />
+                              <span className="min-w-0 flex-1 truncate">
+                                {element.type}: {elementLabel(element)}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              title={locked ? 'Unlock element' : 'Lock element'}
+                              onClick={() => toggleElementLocked(index)}
+                              className={classNames(
+                                'flex h-6 w-6 flex-none items-center justify-center rounded hover:bg-gray-900',
+                                locked ? 'text-amber-300' : 'text-gray-500 hover:text-gray-200',
+                              )}
+                            >
+                              {locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              title="Move up"
+                              disabled={index === 0}
+                              onClick={() => moveElementAt(index, index - 1)}
+                              className="flex h-6 w-6 flex-none items-center justify-center rounded text-gray-500 hover:bg-gray-900 hover:text-gray-200 disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Move down"
+                              disabled={index >= state.elements.length - 1}
+                              onClick={() => moveElementAt(index, index + 1)}
+                              className="flex h-6 w-6 flex-none items-center justify-center rounded text-gray-500 hover:bg-gray-900 hover:text-gray-200 disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Duplicate element"
+                              onClick={() => duplicateElementAt(index)}
+                              className="flex h-6 w-6 flex-none items-center justify-center rounded text-gray-500 hover:bg-gray-900 hover:text-gray-200"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete element"
+                              disabled={locked}
+                              onClick={() => deleteElementAt(index)}
+                              className="flex h-6 w-6 flex-none items-center justify-center rounded text-gray-500 hover:bg-rose-950/40 hover:text-rose-300 disabled:opacity-30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                     <div className="mt-3 flex gap-2">
                       <ActionButton onClick={() => addElement('obj')}>

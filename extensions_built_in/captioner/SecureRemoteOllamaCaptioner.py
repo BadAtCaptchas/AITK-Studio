@@ -123,6 +123,8 @@ class SecureRemoteOllamaCaptioner(BaseCaptioner):
         job_id = self.job_id or self.job.name
         last_status_update = 0.0
         while True:
+            if self.is_ui_captioner:
+                self.maybe_stop()
             item_id = f"pull-{uuid.uuid4().hex}"
             request_envelope = encrypt_secure_caption_json(
                 self.remote_token,
@@ -132,7 +134,13 @@ class SecureRemoteOllamaCaptioner(BaseCaptioner):
                 {"model": model},
             )
             response_envelope = self._post_secure_pull(request_envelope)
-            response_payload = decrypt_secure_caption_json(self.remote_token, "response", response_envelope)
+            response_payload = decrypt_secure_caption_json(
+                self.remote_token,
+                "response",
+                response_envelope,
+                expected_job_id=job_id,
+                expected_item_id=item_id,
+            )
             status = str(response_payload.get("status", "")).strip().lower()
             if status == "ready":
                 self.print_and_status_update("Remote Ollama model is ready")
@@ -152,7 +160,10 @@ class SecureRemoteOllamaCaptioner(BaseCaptioner):
                 else:
                     self.print_and_status_update("Remote Ollama model is preparing")
                 last_status_update = now
-            time.sleep(5)
+            for _ in range(5):
+                if self.is_ui_captioner:
+                    self.maybe_stop()
+                time.sleep(1)
 
     def unload_remote_model(self):
         if not self.remote_base_url or not self.remote_token:
@@ -167,7 +178,13 @@ class SecureRemoteOllamaCaptioner(BaseCaptioner):
         payload = {"model": model}
         request_envelope = encrypt_secure_caption_json(self.remote_token, "request", job_id, item_id, payload)
         response_envelope = self._post_secure_unload(request_envelope)
-        response_payload = decrypt_secure_caption_json(self.remote_token, "response", response_envelope)
+        response_payload = decrypt_secure_caption_json(
+            self.remote_token,
+            "response",
+            response_envelope,
+            expected_job_id=job_id,
+            expected_item_id=item_id,
+        )
         self.remote_model_ready = False
         return bool(response_payload.get("unloaded", True))
 
@@ -194,6 +211,12 @@ class SecureRemoteOllamaCaptioner(BaseCaptioner):
         }
         request_envelope = encrypt_secure_caption_json(self.remote_token, "request", job_id, item_id, payload)
         response_envelope = self._post_secure_caption(request_envelope)
-        response_payload = decrypt_secure_caption_json(self.remote_token, "response", response_envelope)
+        response_payload = decrypt_secure_caption_json(
+            self.remote_token,
+            "response",
+            response_envelope,
+            expected_job_id=job_id,
+            expected_item_id=item_id,
+        )
         caption = str(response_payload.get("caption", "")).strip()
         return self.normalize_caption_output(file_path, caption, image_size=image_size) if caption else None

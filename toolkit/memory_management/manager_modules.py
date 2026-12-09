@@ -144,6 +144,25 @@ def sync_grad_transfers():
             stream.synchronize()
 
 
+def clear_device_ring_buffers(target_device: Optional[torch.device] = None):
+    """Release staged CUDA ring-buffer tensors while preserving streams/events."""
+    target = torch.device(target_device) if target_device is not None else None
+    for dev, state in list(_DEVICE_STATE.items()):
+        if target is not None and dev != target:
+            continue
+        for stream_key in ("transfer_stream", "transfer_grad_stream"):
+            stream = state.get(stream_key)
+            if stream is not None:
+                try:
+                    stream.synchronize()
+                except Exception:
+                    pass
+        depth = state.get("depth", 0)
+        for buf_key in ("w_buffers", "b_buffers", "w_bwd_buffers", "w_grad_buffers", "b_grad_buffers"):
+            if buf_key in state and isinstance(state[buf_key], list):
+                state[buf_key][:] = [None] * depth
+
+
 # (ADD) detect torchao wrapper tensors
 def _is_ao_quantized_tensor(t: Optional[torch.Tensor]) -> bool:
     if t is None:
@@ -626,39 +645,40 @@ class _BouncingLinearFn(torch.autograd.Function):
                 weight_scale_cpu=weight_scale_cpu,
             )
 
-        idx, w_bwd = _stage_backward_weight(
-            state, device, _materialize_for_bwd, weight_cpu
-        )
-
-        # grad wrt input (GPU)
-        grad_input = grad_out.to(dtype=target_dtype) @ w_bwd
-        _release_backward_weight_slot(state, idx)
-
-        # compute grads if float masters exist (frozen/quantized bases skip this)
-        grad_weight = None
-        grad_bias = None
-        need_w = (
-            getattr(weight_cpu, "requires_grad", False)
-            and weight_cpu.dtype.is_floating_point
-        )
-        need_b = bias_cpu is not None and getattr(bias_cpu, "requires_grad", False)
-        if need_w or need_b:
-            torch.cuda.current_stream().wait_event(state["grad_xfer_done"][idx])
-            w_grad_gpu = b_grad_gpu = None
-            if need_w:
-                w_grad_gpu = grad_out.flatten(0, -2).T @ x.flatten(0, -2)
-                state["w_grad_buffers"][idx] = w_grad_gpu
-            if need_b:
-                b_grad_gpu = grad_out.sum(dim=tuple(range(grad_out.ndim - 1)))
-                state["b_grad_buffers"][idx] = b_grad_gpu
-            grad_weight, grad_bias = _stage_grads_to_cpu(
-                state,
-                idx,
-                w_grad_gpu,
-                b_grad_gpu,
-                weight_cpu,
-                bias_cpu,
+        with torch.cuda.device(device):
+            idx, w_bwd = _stage_backward_weight(
+                state, device, _materialize_for_bwd, weight_cpu
             )
+
+            # grad wrt input (GPU)
+            grad_input = grad_out.to(dtype=target_dtype) @ w_bwd
+            _release_backward_weight_slot(state, idx)
+
+            # compute grads if float masters exist (frozen/quantized bases skip this)
+            grad_weight = None
+            grad_bias = None
+            need_w = (
+                getattr(weight_cpu, "requires_grad", False)
+                and weight_cpu.dtype.is_floating_point
+            )
+            need_b = bias_cpu is not None and getattr(bias_cpu, "requires_grad", False)
+            if need_w or need_b:
+                torch.cuda.current_stream().wait_event(state["grad_xfer_done"][idx])
+                w_grad_gpu = b_grad_gpu = None
+                if need_w:
+                    w_grad_gpu = grad_out.flatten(0, -2).T @ x.flatten(0, -2)
+                    state["w_grad_buffers"][idx] = w_grad_gpu
+                if need_b:
+                    b_grad_gpu = grad_out.sum(dim=tuple(range(grad_out.ndim - 1)))
+                    state["b_grad_buffers"][idx] = b_grad_gpu
+                grad_weight, grad_bias = _stage_grads_to_cpu(
+                    state,
+                    idx,
+                    w_grad_gpu,
+                    b_grad_gpu,
+                    weight_cpu,
+                    bias_cpu,
+                )
 
         return (
             grad_input.to(dtype=grad_out.dtype),
@@ -809,56 +829,57 @@ class _BouncingConv2dFn(torch.autograd.Function):
             w = cpu_w.to(device, non_blocking=True)
             return w
 
-        idx, w_bwd = _stage_backward_weight(
-            state, device, _materialize_for_bwd, weight_cpu
-        )
-
-        from torch.nn.grad import conv2d_input, conv2d_weight  # type: ignore
-
-        grad_input = conv2d_input(
-            x.shape,
-            w_bwd,
-            grad_out.to(dtype=target_dtype),
-            stride=stride,
-            padding=padding,
-            dilation=dilation,
-            groups=groups,
-        )
-        _release_backward_weight_slot(state, idx)
-
-        # Compute heavy grads on GPU into staging buffers (frozen bases skip this)
-        grad_weight = None
-        grad_bias = None
-        need_w = (
-            getattr(weight_cpu, "requires_grad", False)
-            and weight_cpu.dtype.is_floating_point
-        )
-        need_b = bias_cpu is not None and getattr(bias_cpu, "requires_grad", False)
-        if need_w or need_b:
-            torch.cuda.current_stream().wait_event(state["grad_xfer_done"][idx])
-            w_grad_gpu = b_grad_gpu = None
-            if need_w:
-                w_grad_gpu = conv2d_weight(
-                    x,
-                    weight_cpu.shape,
-                    grad_out,
-                    stride=stride,
-                    padding=padding,
-                    dilation=dilation,
-                    groups=groups,
-                )
-                state["w_grad_buffers"][idx] = w_grad_gpu
-            if need_b:
-                b_grad_gpu = grad_out.sum(dim=(0, 2, 3))
-                state["b_grad_buffers"][idx] = b_grad_gpu
-            grad_weight, grad_bias = _stage_grads_to_cpu(
-                state,
-                idx,
-                w_grad_gpu,
-                b_grad_gpu,
-                weight_cpu,
-                bias_cpu,
+        with torch.cuda.device(device):
+            idx, w_bwd = _stage_backward_weight(
+                state, device, _materialize_for_bwd, weight_cpu
             )
+
+            from torch.nn.grad import conv2d_input, conv2d_weight  # type: ignore
+
+            grad_input = conv2d_input(
+                x.shape,
+                w_bwd,
+                grad_out.to(dtype=target_dtype),
+                stride=stride,
+                padding=padding,
+                dilation=dilation,
+                groups=groups,
+            )
+            _release_backward_weight_slot(state, idx)
+
+            # Compute heavy grads on GPU into staging buffers (frozen bases skip this)
+            grad_weight = None
+            grad_bias = None
+            need_w = (
+                getattr(weight_cpu, "requires_grad", False)
+                and weight_cpu.dtype.is_floating_point
+            )
+            need_b = bias_cpu is not None and getattr(bias_cpu, "requires_grad", False)
+            if need_w or need_b:
+                torch.cuda.current_stream().wait_event(state["grad_xfer_done"][idx])
+                w_grad_gpu = b_grad_gpu = None
+                if need_w:
+                    w_grad_gpu = conv2d_weight(
+                        x,
+                        weight_cpu.shape,
+                        grad_out,
+                        stride=stride,
+                        padding=padding,
+                        dilation=dilation,
+                        groups=groups,
+                    )
+                    state["w_grad_buffers"][idx] = w_grad_gpu
+                if need_b:
+                    b_grad_gpu = grad_out.sum(dim=(0, 2, 3))
+                    state["b_grad_buffers"][idx] = b_grad_gpu
+                grad_weight, grad_bias = _stage_grads_to_cpu(
+                    state,
+                    idx,
+                    w_grad_gpu,
+                    b_grad_gpu,
+                    weight_cpu,
+                    bias_cpu,
+                )
 
         return (
             grad_input.to(dtype=grad_out.dtype),

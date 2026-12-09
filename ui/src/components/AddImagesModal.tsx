@@ -1,15 +1,10 @@
 'use client';
 import useCommittedRef from '@/hooks/useCommittedRef';
-import { reportWorkflowError } from '@/components/WorkflowFeedback';
 import { createGlobalState } from 'react-global-hooks';
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react';
 import { FaUpload, FaTimesCircle, FaSpinner } from 'react-icons/fa';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDropzone } from 'react-dropzone';
-import { apiClient } from '@/utils/api';
-import type { EncryptedDatasetCatalog, EncryptedDatasetManifest } from '@/types';
-import type { EncryptedDatasetItem } from '@/types';
-import { pairMediaAndCaptionFiles, readRootCaptionFile, readTextFile } from '@/utils/encryptedDatasets';
 import { FOLDER_IMPORT_CAPTION_SIDECAR_EXTENSIONS } from '@/utils/folderImport';
 import { planDatasetUploads } from '@/utils/datasetUploadPlan';
 import { uploadDatasetFile } from '@/utils/streamedUploads';
@@ -18,31 +13,24 @@ export interface AddImagesModalState {
   workerID?: string;
   onComplete?: () => void;
   openedByDrag?: boolean;
-  encrypted?: {
-    manifest: EncryptedDatasetManifest;
-    catalog: EncryptedDatasetCatalog;
-    cryptoKey: CryptoKey;
-    onUpdate: (manifest: EncryptedDatasetManifest, catalog: EncryptedDatasetCatalog) => void;
-  };
 }
 export const addImagesModalState = createGlobalState<AddImagesModalState | null>(null);
 export const openImagesModal = (
   datasetName: string,
   onComplete: () => void,
-  options?: Pick<AddImagesModalState, 'encrypted' | 'workerID'>,
+  options?: Pick<AddImagesModalState, 'workerID'>,
 ) => {
   addImagesModalState.set({
     datasetName,
     workerID: options?.workerID,
     onComplete,
-    encrypted: options?.encrypted,
   });
 };
 /** Call on a page that knows its datasetName — auto-opens the modal when files are dragged onto the page. */
 export function useOpenImagesModalOnDrag(
   datasetName: string,
   onComplete: () => void,
-  options?: Pick<AddImagesModalState, 'encrypted' | 'workerID'>,
+  options?: Pick<AddImagesModalState, 'workerID'>,
 ) {
   const onCompleteRef = useCommittedRef(onComplete);
   useEffect(() => {
@@ -62,20 +50,35 @@ export function useOpenImagesModalOnDrag(
             workerID: options?.workerID,
             onComplete: onCompleteRef.current,
             openedByDrag: true,
-            encrypted: options?.encrypted,
           });
         }
       }
       e.preventDefault();
     };
+    const dismissDragOpenedModal = () => {
+      depth = 0;
+      const current = addImagesModalState.get();
+      if (current?.openedByDrag) {
+        addImagesModalState.set(null);
+      }
+    };
     const onDragLeave = (e: DragEvent) => {
       if (!isFileDrag(e)) return;
+      if (e.relatedTarget === null) {
+        dismissDragOpenedModal();
+        return;
+      }
       depth = Math.max(0, depth - 1);
       if (depth === 0) {
-        const current = addImagesModalState.get();
-        if (current?.openedByDrag) {
-          addImagesModalState.set(null);
-        }
+        dismissDragOpenedModal();
+      }
+    };
+    const onDragEnd = () => {
+      dismissDragOpenedModal();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && depth > 0) {
+        dismissDragOpenedModal();
       }
     };
     const onDrop = (e: DragEvent) => {
@@ -89,13 +92,17 @@ export function useOpenImagesModalOnDrag(
     };
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('dragend', onDragEnd);
+    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('drop', onDrop);
     return () => {
       window.removeEventListener('dragenter', onDragEnter);
       window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('dragend', onDragEnd);
+      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('drop', onDrop);
     };
-  }, [datasetName, options?.encrypted, null, options?.workerID]);
+  }, [datasetName, options?.workerID]);
 }
 type AcceptMap = {
   [mime: string]: string[];
@@ -122,15 +129,20 @@ export default function AddImagesModal() {
   const [doneCount, setDoneCount] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
   const abortRef = useRef(false);
+  const batchAbortControllerRef = useRef<AbortController | null>(null);
   const batchGenerationRef = useRef(0);
   const modalInfoRef = useRef(modalInfo);
   modalInfoRef.current = modalInfo;
   const datasetName = modalInfo?.datasetName ?? '';
   const workerID = modalInfo?.workerID ?? 'local';
-  const encrypted = modalInfo?.encrypted ?? null;
+  useEffect(() => {
+    return () => {
+      batchAbortControllerRef.current?.abort();
+    };
+  }, []);
   const uploadSingleFile = useCallback(
-    async (entry: FileEntry, generation: number): Promise<'done' | 'error'> => {
-      if (abortRef.current || generation !== batchGenerationRef.current) return 'error';
+    async (entry: FileEntry, generation: number, signal: AbortSignal): Promise<'done' | 'error'> => {
+      if (abortRef.current || signal.aborted || generation !== batchGenerationRef.current) return 'error';
       const id = entry.id;
       setFileEntries(prev =>
         prev.map(e => (e.id === id ? { ...e, status: 'uploading' as FileStatus, progress: 0 } : e)),
@@ -140,18 +152,19 @@ export default function AddImagesModal() {
           datasetName,
           workerID,
           uploadGroup: entry.uploadGroup,
+          signal,
           onUploadProgress: pe => {
-            if (generation !== batchGenerationRef.current) return;
+            if (signal.aborted || generation !== batchGenerationRef.current) return;
             const percent = Math.round(((pe.loaded || 0) * 100) / (pe.total || pe.loaded || 1));
             setFileEntries(prev => prev.map(e => (e.id === id ? { ...e, progress: percent } : e)));
           },
         });
-        if (generation !== batchGenerationRef.current) return 'error';
+        if (signal.aborted || generation !== batchGenerationRef.current) return 'error';
         setFileEntries(prev => prev.filter(e => e.id !== id));
         setDoneCount(prev => prev + 1);
         return 'done';
       } catch (err) {
-        if (generation !== batchGenerationRef.current) return 'error';
+        if (signal.aborted || generation !== batchGenerationRef.current) return 'error';
         console.error(`Upload failed for ${entry.file.name}:`, err);
         setFileEntries(prev =>
           prev.map(e =>
@@ -164,7 +177,7 @@ export default function AddImagesModal() {
         return 'error';
       }
     },
-    [datasetName, null, workerID],
+    [datasetName, workerID],
   );
   const resetState = useCallback(() => {
     setFileEntries([]);
@@ -174,6 +187,9 @@ export default function AddImagesModal() {
   }, []);
   const processQueue = useCallback(
     async (entries: FileEntry[]) => {
+      batchAbortControllerRef.current?.abort();
+      const controller = new AbortController();
+      batchAbortControllerRef.current = controller;
       const generation = ++batchGenerationRef.current;
       setIsUploading(true);
       abortRef.current = false;
@@ -186,11 +202,16 @@ export default function AddImagesModal() {
         );
         let nextGroup = 0;
         const runNext = async () => {
-          while (nextGroup < groups.length && !abortRef.current && generation === batchGenerationRef.current) {
+          while (
+            nextGroup < groups.length &&
+            !abortRef.current &&
+            !controller.signal.aborted &&
+            generation === batchGenerationRef.current
+          ) {
             const group = groups[nextGroup++];
             let blocked = false;
             for (const index of group.indexes) {
-              if (abortRef.current || generation !== batchGenerationRef.current) return;
+              if (abortRef.current || controller.signal.aborted || generation !== batchGenerationRef.current) return;
               const entry = entries[index];
               if (blocked) {
                 failed++;
@@ -208,7 +229,7 @@ export default function AddImagesModal() {
                 );
                 continue;
               }
-              const result = await uploadSingleFile({ ...entry, uploadGroup: group.id }, generation);
+              const result = await uploadSingleFile({ ...entry, uploadGroup: group.id }, generation, controller.signal);
               if (result === 'done') succeeded++;
               else {
                 failed++;
@@ -244,10 +265,6 @@ export default function AddImagesModal() {
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {
       if (acceptedFiles.length === 0) return;
-      if (encrypted) {
-        reportWorkflowError('ENCRYPTED_DATASET_MIGRATION_REQUIRED: Decrypt this dataset before uploading.');
-        return;
-      }
       const entries: FileEntry[] = acceptedFiles.map(file => ({
         id: nextId++,
         file,
@@ -260,11 +277,13 @@ export default function AddImagesModal() {
       setErrorCount(0);
       processQueue(entries);
     },
-    [encrypted, processQueue],
+    [processQueue],
   );
   const handleCancel = useCallback(() => {
     batchGenerationRef.current += 1;
     abortRef.current = true;
+    batchAbortControllerRef.current?.abort();
+    batchAbortControllerRef.current = null;
     setIsUploading(false);
     setModalInfo(null);
     resetState();
@@ -317,11 +336,6 @@ export default function AddImagesModal() {
                 <DialogTitle as="h3" className="text-base font-semibold text-gray-200 mb-4">
                   Add Images to: {datasetName}
                 </DialogTitle>
-                {encrypted && (
-                  <p className="mb-3 text-xs text-brand-300">
-                    Files and captions are encrypted in this browser before upload.
-                  </p>
-                )}
 
                 {/* Drop zone + click to select */}
                 <div {...getRootProps()} className="w-full">

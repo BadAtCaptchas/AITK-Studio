@@ -370,7 +370,9 @@ export const CreatableSelectInput = (props: CreatableSelectInputProps) => {
     }
   }
 
-  const [isCustom, setIsCustom] = React.useState(!isInOptions && !!value);
+  const hasValue = value !== undefined && value !== null && value !== '';
+  const [userChoseCustom, setUserChoseCustom] = React.useState(false);
+  const isCustom = userChoseCustom ? !hasValue || !isInOptions : !isInOptions && hasValue;
   const customInputRef = React.useRef<HTMLInputElement>(null);
 
   // Build select options with "Custom" at the top
@@ -438,11 +440,11 @@ export const CreatableSelectInput = (props: CreatableSelectInputProps) => {
               if (selected) {
                 const val = (selected as { value: string }).value;
                 if (val === CUSTOM_SELECT_VALUE) {
-                  setIsCustom(true);
+                  setUserChoseCustom(true);
                   onChange('');
                   requestAnimationFrame(() => customInputRef.current?.focus());
                 } else {
-                  setIsCustom(false);
+                  setUserChoseCustom(false);
                   onChange(val);
                 }
               }
@@ -645,14 +647,25 @@ export const SliderInput: React.FC<SliderInputProps> = props => {
     [min, max, step, onChange],
   );
 
+  const activeDragCleanupRef = React.useRef<(() => void) | null>(null);
+  React.useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
+
   // Mouse/touch pointer drag
   const onPointerDown = (e: React.PointerEvent) => {
     if (disabled) return;
     e.preventDefault();
+    activeDragCleanupRef.current?.();
 
+    const targetEl = e.currentTarget as HTMLElement;
+    const pointerId = e.pointerId;
     // Capture the pointer so moves outside the element are still tracked correctly
     try {
-      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      targetEl.setPointerCapture?.(pointerId);
     } catch {}
 
     setDragging(true);
@@ -662,18 +675,27 @@ export const SliderInput: React.FC<SliderInputProps> = props => {
       ev.preventDefault();
       calcFromClientX(ev.clientX);
     };
-    const handleUp = (ev: PointerEvent) => {
+    const cleanup = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+      if (activeDragCleanupRef.current === cleanup) {
+        activeDragCleanupRef.current = null;
+      }
+    };
+    const handleUp = () => {
       setDragging(false);
       // release capture if we got it
       try {
-        (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+        targetEl.releasePointerCapture?.(pointerId);
       } catch {}
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
+      cleanup();
     };
 
+    activeDragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
   };
 
   return (
@@ -741,10 +763,9 @@ export const SliderInput: React.FC<SliderInputProps> = props => {
 
             {/* Thumb */}
             <div
-              onPointerDown={onPointerDown}
               className={classNames(
-                'absolute top-1/2 -translate-y-1/2 -ml-2',
-                'h-4 w-4 rounded-full bg-white shadow border border-gray-300 cursor-pointer',
+                'pointer-events-none absolute top-1/2 -translate-y-1/2 -ml-2',
+                'h-4 w-4 rounded-full bg-white shadow border border-gray-300',
                 'after:content-[""] after:absolute after:inset-[-6px] after:rounded-full after:bg-transparent', // expands hit area
                 dragging ? 'ring-2 ring-brand-600' : '',
               )}

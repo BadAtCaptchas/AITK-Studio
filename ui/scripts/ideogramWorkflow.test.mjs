@@ -8,13 +8,19 @@ import test from 'node:test';
 const require = createRequire(import.meta.url);
 
 const {
+  addIdeogramWorkflowElement,
   buildIdeogramComfyWorkflow,
   classTypesFromWorkflow,
   closestIdeogramAspectRatio,
   DEFAULT_IDEOGRAM_WORKFLOW_STATE,
+  duplicateIdeogramWorkflowElement,
+  ideogramDataToState,
+  moveIdeogramWorkflowElement,
   parseIdeogramAspectRatio,
   parseIdeogramComfyWorkflow,
   requiredIdeogramModels,
+  stateToIdeogramData,
+  updateIdeogramWorkflowElementBox,
 } = require('../dist/src/utils/ideogramWorkflow.js');
 
 const {
@@ -474,4 +480,68 @@ test('external Comfy helpers surface HTTP and malformed prompt errors', async ()
       }),
     error => error instanceof ExternalComfyError && /ComfyUI request failed/.test(error.message),
   );
+});
+
+test('IDEO-05: ideogramWorkflow preserves art_style branch, 16-color palettes, explicit empty elements, integer bboxes, and element actions', () => {
+  const sixteenColors = [
+    '#111111', '#222222', '#333333', '#444444',
+    '#555555', '#666666', '#777777', '#888888',
+    '#999999', '#AAAAAA', '#BBBBBB', '#CCCCCC',
+    '#DDDDDD', '#EEEEEE', '#123456', '#654321',
+  ];
+
+  const nonPhotoPayload = {
+    high_level_description: 'A flat vector poster of an alpine mountain.',
+    style_description: {
+      aesthetics: 'Swiss modernist travel poster',
+      lighting: 'flat graphic daylight',
+      medium: 'graphic_design',
+      art_style: 'crisp screenprint vector shapes with subtle paper grain',
+      color_palette: sixteenColors,
+    },
+    compositional_deconstruction: {
+      background: 'Solid cream paper backdrop.',
+      elements: [],
+    },
+  };
+
+  const importedState = ideogramDataToState(nonPhotoPayload);
+  assert.equal(importedState.style.medium, 'graphic_design');
+  assert.equal(importedState.style.artStyle, 'crisp screenprint vector shapes with subtle paper grain');
+  assert.equal(importedState.style.photo, '');
+  assert.equal(importedState.style.colorPalette.length, 16);
+  assert.deepEqual(importedState.elements, []);
+
+  const exportedData = stateToIdeogramData(importedState);
+  assert.equal(exportedData.style_description.medium, 'graphic_design');
+  assert.equal(exportedData.style_description.art_style, 'crisp screenprint vector shapes with subtle paper grain');
+  assert.equal('photo' in exportedData.style_description, false);
+  assert.equal(exportedData.style_description.color_palette.length, 16);
+  assert.deepEqual(exportedData.compositional_deconstruction.elements, []);
+
+  // Floating-point canvas drags round & clamp to integer 0..1000 bboxes
+  const added = addIdeogramWorkflowElement(importedState, 'obj', {
+    y1: 12.7,
+    x1: -4.2,
+    y2: 455.4,
+    x2: 1004.8,
+  });
+  assert.deepEqual(added.state.elements[0].bbox, [13, 0, 455, 1000]);
+
+  const updated = updateIdeogramWorkflowElementBox(added.state, 0, {
+    y1: 100.4,
+    x1: 200.6,
+    y2: 500.2,
+    x2: 800.9,
+  });
+  assert.deepEqual(updated.elements[0].bbox, [100, 201, 500, 801]);
+
+  const duplicated = duplicateIdeogramWorkflowElement(updated, 0);
+  assert.equal(duplicated.state.elements.length, 2);
+  assert.equal(duplicated.index, 1);
+  assert.equal(duplicated.state.elements[1].bbox.every(n => Number.isInteger(n)), true);
+
+  duplicated.state.elements[1].desc = 'Second element';
+  const reordered = moveIdeogramWorkflowElement(duplicated.state, 1, 0);
+  assert.equal(reordered.elements[0].desc, 'Second element');
 });

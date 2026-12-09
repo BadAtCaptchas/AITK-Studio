@@ -18,11 +18,11 @@ import useRemoteOllamaWorkers from '@/hooks/useRemoteOllamaWorkers';
 import { defaultImageCaptionPrompt } from '@/helpers/captionOptions';
 import {
   AUTO_BOX_PROVIDERS,
-  DEFAULT_OLLAMA_VISION_MODEL,
   DEFAULT_OPENROUTER_BOX_MODEL,
   OLLAMA_VISION_MODELS,
   OPENROUTER_BOX_MODELS,
 } from '@/components/dataset-image-studio/constants';
+import { nextAutoBoxModelForProvider } from '@/components/dataset-image-studio/recaption';
 type RecaptionProvider = 'openrouter' | 'ollama' | 'remote_ollama';
 type RecaptionOutputFormat = 'text' | 'ideogram_json';
 type DatasetWatcherAutoCaption = {
@@ -340,14 +340,7 @@ export default function DatasetWatchFoldersButton({
     setForm(current => ({
       ...current,
       provider,
-      model:
-        provider === 'openrouter'
-          ? current.model && !current.model.startsWith('qwen3.5:') && !current.model.startsWith('gemma4:')
-            ? current.model
-            : DEFAULT_OPENROUTER_BOX_MODEL
-          : current.model && current.model !== DEFAULT_OPENROUTER_BOX_MODEL
-            ? current.model
-            : DEFAULT_OLLAMA_VISION_MODEL,
+      model: nextAutoBoxModelForProvider(provider, current.model),
       remoteWorkerId:
         provider === 'remote_ollama'
           ? current.remoteWorkerId && remoteWorkerOptionValues.has(current.remoteWorkerId)

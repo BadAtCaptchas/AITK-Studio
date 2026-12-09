@@ -507,3 +507,45 @@ test('Ideogram JSON prompts explicitly allow NSFW captions', () => {
   assert.match(backendPromptSource, /NSFW content is allowed/);
   assert.match(backendPromptSource, /censoring or omitting/);
 });
+
+test('IDEO-09: integer [0, 0, 1, 1] stays 1-unit box while serializeIdeogramCaption strips aspect_ratio and bbox_px', () => {
+  const parsed = parseIdeogramCaption(
+    JSON.stringify({
+      aspect_ratio: '16:9',
+      high_level_description: 'Tiny integer corner box.',
+      style_description: {
+        aesthetics: 'clean',
+        lighting: 'soft',
+        photo: 'photo',
+        medium: 'photograph',
+      },
+      compositional_deconstruction: {
+        background: 'White wall.',
+        elements: [
+          {
+            type: 'obj',
+            bbox: [0, 0, 1, 1],
+            desc: 'Integer 1-unit box',
+          },
+          {
+            type: 'obj',
+            bbox_px: [50, 100, 250, 400],
+            text: null,
+            desc: 'Legacy pixel box',
+          },
+        ],
+      },
+    }),
+    { width: 500, height: 500 },
+  );
+
+  assert.equal(parsed.kind, 'ideogram');
+  assert.deepEqual([parsed.boxes[0].y1, parsed.boxes[0].x1, parsed.boxes[0].y2, parsed.boxes[0].x2], [0, 0, 1, 1]);
+
+  const serialized = JSON.parse(serializeIdeogramCaption(parsed.data, { width: 500, height: 500 }));
+  assert.equal('aspect_ratio' in serialized, false);
+  assert.deepEqual(serialized.compositional_deconstruction.elements[0].bbox, [0, 0, 1, 1]);
+  assert.deepEqual(serialized.compositional_deconstruction.elements[1].bbox, [100, 200, 500, 800]);
+  assert.equal('bbox_px' in serialized.compositional_deconstruction.elements[1], false);
+  assert.equal('text' in serialized.compositional_deconstruction.elements[1], false);
+});

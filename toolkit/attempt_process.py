@@ -1,6 +1,7 @@
 """Register process ownership before importing expensive training integrations."""
 import os
 import signal
+import time
 
 import psutil
 
@@ -53,12 +54,14 @@ def stop_owned_process(job_id, attempt_id, pid, started_at):
         if not attempt_id or store.attempt_id != attempt_id or not store.available:
             return False
         if store.provider == 'mongodb':
-            row = store._jobs.find_one({**store.identity, 'status': 'stopping', 'pid': pid})
+            row = store._jobs.find_one(
+                {**store.identity, '$or': [{'status': 'stopping'}, {'stop': True}], 'pid': pid}
+            )
             owned = row and row.get('process_started_at') == started_at
         else:
             with store._db_connect() as connection:
                 owned = connection.execute(
-                    "SELECT 1 FROM Job WHERE id=? AND attempt_id=? AND status='stopping' AND pid=? AND process_started_at=?",
+                    "SELECT 1 FROM Job WHERE id=? AND attempt_id=? AND (status='stopping' OR stop=1) AND pid=? AND process_started_at=?",
                     (job_id, attempt_id, pid, started_at),
                 ).fetchone()
         if not owned:
@@ -66,15 +69,26 @@ def stop_owned_process(job_id, attempt_id, pid, started_at):
         process = psutil.Process(pid)
         if abs(process.create_time() - started_at) >= 0.01 or not process.is_running():
             return False
+        if os.name == 'nt':
+            # Allow cooperative DB stop polling to flush atomic saves and unload models
+            # before Windows TerminateProcess kills the process without finally blocks.
+            deadline = time.monotonic() + 3.5
+            while time.monotonic() < deadline:
+                if not process.is_running():
+                    return True
+                time.sleep(0.2)
         # psutil checks PID reuse for send_signal/terminate on these instances.
         for target in reversed(process.children(recursive=True)):
             try:
                 target.terminate() if os.name == 'nt' else target.send_signal(signal.SIGINT)
-            except psutil.NoSuchProcess:
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
-        process.terminate() if os.name == 'nt' else process.send_signal(signal.SIGINT)
+        try:
+            process.terminate() if os.name == 'nt' else process.send_signal(signal.SIGINT)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return not process.is_running()
         return True
-    except psutil.NoSuchProcess:
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
     finally:
         store.close()

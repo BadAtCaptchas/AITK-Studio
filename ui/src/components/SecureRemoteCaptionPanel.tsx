@@ -11,14 +11,13 @@ import type { SelectOption } from '@/types';
 import { apiClient } from '@/utils/api';
 import { pathJoin } from '@/utils/basic';
 import { startJob } from '@/utils/jobs';
-import { getRememberedEncryptedDatasetKey } from '@/utils/encryptedDatasets';
 import useDatasetList from '@/hooks/useDatasetList';
 import useRemoteOllamaWorkers from '@/hooks/useRemoteOllamaWorkers';
 import useSettings from '@/hooks/useSettings';
 import { Checkbox, CreatableSelectInput, NumberInput, SelectInput, TextAreaInput } from '@/components/formInputs';
 
 const LAST_MODEL_KEY = 'AITK_SECURE_REMOTE_OLLAMA_MODEL';
-const DEFAULT_OLLAMA_VISION_MODEL = 'qwen3.5:35b';
+const DEFAULT_OLLAMA_VISION_MODEL = 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF';
 const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'jxl', 'bmp'];
 const DEFAULT_PROMPT =
   'Caption this image for training an image generation model. Be specific and decisive. Describe the subject, setting, composition, style, lighting, colors, and notable details. NSFW content is allowed; if present, describe it directly and clinically. No preamble.';
@@ -42,7 +41,7 @@ export default function SecureRemoteCaptionPanel() {
   const { datasets, status: datasetStatus } = useDatasetList();
   const [workerID, setWorkerID] = useState('');
   const [datasetName, setDatasetName] = useState('');
-  const [storedModel] = useStoredString(LAST_MODEL_KEY, DEFAULT_OLLAMA_VISION_MODEL);
+  const [storedModel, setStoredModel] = useStoredString(LAST_MODEL_KEY, DEFAULT_OLLAMA_VISION_MODEL);
   const [chosenModel, setModel] = useState<string | null>(null);
   const model = chosenModel ?? storedModel;
   const [models, setModels] = useScopedState<OllamaModel[]>(workerID, []);
@@ -60,7 +59,6 @@ export default function SecureRemoteCaptionPanel() {
   const [recaption, setRecaption] = useState(false);
   const [maxRes, setMaxRes] = useState(768);
   const [maxNewTokens, setMaxNewTokens] = useState(180);
-  const [allowDurableEncryptedResume, setAllowDurableEncryptedResume] = useScopedState(datasetName, false);
   const [submitStatus, setSubmitStatus] = useState<'idle' | 'starting' | 'success' | 'error'>('idle');
   const [submitError, setSubmitError] = useState('');
   const [startedJobId, setStartedJobId] = useState<string | null>(null);
@@ -74,13 +72,9 @@ export default function SecureRemoteCaptionPanel() {
     () =>
       datasets.map(dataset => ({
         value: dataset.name,
-        label: dataset.encrypted ? `${dataset.name} (encrypted)` : dataset.name,
+        label: dataset.name,
       })),
     [datasets],
-  );
-  const selectedDataset = useMemo(
-    () => datasets.find(dataset => dataset.name === datasetName) || null,
-    [datasetName, datasets],
   );
   const datasetPath = useMemo(() => {
     if (!isSettingsLoaded || !settings.DATASETS_FOLDER || !datasetName) return '';
@@ -123,14 +117,21 @@ export default function SecureRemoteCaptionPanel() {
     if (!selectedDatasetName) return '';
     setSystemPromptStatus('saving');
     setSystemPromptError('');
-    const res = await apiClient.post('/api/secure-caption/dataset-system-prompt', {
-      datasetName: selectedDatasetName,
-      systemPrompt: selectedSystemPrompt,
-    });
-    const savedSystemPrompt = res.data?.systemPrompt || '';
-    setSystemPrompt(savedSystemPrompt);
-    setSystemPromptStatus('success');
-    return savedSystemPrompt;
+    try {
+      const res = await apiClient.post('/api/secure-caption/dataset-system-prompt', {
+        datasetName: selectedDatasetName,
+        systemPrompt: selectedSystemPrompt,
+      });
+      const savedSystemPrompt = res.data?.systemPrompt || '';
+      setSystemPrompt(savedSystemPrompt);
+      setSystemPromptStatus('success');
+      return savedSystemPrompt;
+    } catch (error: any) {
+      const message = error?.response?.data?.error || error?.message || 'Could not save the dataset system prompt.';
+      setSystemPromptStatus('error');
+      setSystemPromptError(message);
+      throw error;
+    }
   };
 
   if (!workerID && enabledWorkers.length > 0) setWorkerID(enabledWorkers[0].id);
@@ -177,9 +178,7 @@ export default function SecureRemoteCaptionPanel() {
     setSubmitError('');
     setStartedJobId(null);
     try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(LAST_MODEL_KEY, model.trim());
-      }
+      setStoredModel(model.trim());
       const savedSystemPrompt = await saveDatasetSystemPrompt(datasetName, systemPrompt);
       const jobName = `secure_remote_caption_${uuidv4()}`;
       const jobConfig = {
@@ -221,13 +220,7 @@ export default function SecureRemoteCaptionPanel() {
           job_ref: datasetPath,
         })
         .then(res => res.data);
-      const rememberedKey =
-        selectedDataset?.encrypted && datasetPath
-          ? getRememberedEncryptedDatasetKey(datasetPath) || getRememberedEncryptedDatasetKey(datasetName)
-          : null;
-      await startJob(saved.id, rememberedKey ? [{ datasetPath, keyB64: rememberedKey }] : undefined, {
-        durableEncryptedDatasetKeys: selectedDataset?.encrypted ? allowDurableEncryptedResume : false,
-      });
+      await startJob(saved.id);
       setStartedJobId(saved.id);
       setSubmitStatus('success');
     } catch (error: any) {
@@ -244,7 +237,6 @@ export default function SecureRemoteCaptionPanel() {
     submitStatus !== 'starting' &&
     systemPromptStatus !== 'loading' &&
     systemPromptStatus !== 'saving' &&
-    (!selectedDataset?.encrypted || allowDurableEncryptedResume) &&
     !isLoading;
 
   return (
@@ -351,20 +343,6 @@ export default function SecureRemoteCaptionPanel() {
             <Checkbox label="Recaption existing files" checked={recaption} onChange={setRecaption} />
           </div>
         </div>
-
-        {selectedDataset?.encrypted && (
-          <div className="space-y-2 rounded-md border border-amber-900 bg-amber-950/30 px-3 py-2 text-sm text-amber-200">
-            <div>
-              Encrypted remote captioning needs a durable wrapped key so the worker can continue while this server is
-              offline.
-            </div>
-            <Checkbox
-              label="Allow durable encrypted resume"
-              checked={allowDurableEncryptedResume}
-              onChange={setAllowDurableEncryptedResume}
-            />
-          </div>
-        )}
 
         <button
           type="submit"

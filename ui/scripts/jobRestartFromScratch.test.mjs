@@ -41,9 +41,6 @@ function makePrepared(job, overrides = {}) {
     jobID: job.id,
     job,
     jobConfig: JSON.parse(job.job_config),
-    requiredEncryptedDatasets: [],
-    encryptedKeysForLaunch: [],
-    useDurableEncryptedKeys: false,
     ...overrides,
   };
 }
@@ -64,7 +61,11 @@ function makeDeps(job, overrides = {}) {
   const deps = {
     findJobById: async () => currentJob,
     claimMaintenance: async job => ({ ...job, status: 'restarting' }),
-    updateOwnedJob: async (_id, _expected, data) => { calls.updates.push(data); currentJob = { ...currentJob, ...data }; return currentJob; },
+    updateOwnedJob: async (_id, _expected, data) => {
+      calls.updates.push(data);
+      currentJob = { ...currentJob, ...data };
+      return currentJob;
+    },
     updateJob: async (_jobID, data) => {
       calls.updates.push(data);
       currentJob = { ...currentJob, ...data };
@@ -78,8 +79,8 @@ function makeDeps(job, overrides = {}) {
     deleteMetricsForJob: async jobID => {
       calls.deleteMetricsForJob.push(jobID);
     },
-    prepareJobStart: async (jobID, encryptedDatasetKeys, durableEncryptedDatasetKeys) => {
-      calls.prepareJobStart.push({ jobID, encryptedDatasetKeys, durableEncryptedDatasetKeys });
+    prepareJobStart: async jobID => {
+      calls.prepareJobStart.push({ jobID });
       return makePrepared(currentJob);
     },
     assertPreparedJobCanStart: async prepared => {
@@ -205,16 +206,16 @@ test('restart from scratch clears provider metrics for local jobs', async () => 
   assert.deepEqual(calls.deleteMetricsForJob, ['job-1']);
 });
 
-test('restart from scratch does not delete anything when encrypted validation fails', async () => {
+test('restart from scratch does not delete anything when start validation fails', async () => {
   const { deps, calls } = makeDeps(makeJob(), {
     prepareJobStart: async () => {
-      throw new JobStartError({ error: 'decryption key required' }, 409);
+      throw new JobStartError({ error: 'ENCRYPTED_DATASETS_REMOVED' }, 410);
     },
   });
 
   await assert.rejects(
     () => restartTrainingJobFromScratch('job-1', {}, deps),
-    error => error instanceof JobStartError && error.status === 409,
+    error => error instanceof JobStartError && error.status === 410,
   );
   assert.equal(calls.removedPaths.length, 0);
   assert.equal(calls.deleteMetricsForJob.length, 0);
@@ -237,3 +238,35 @@ test('restart from scratch forwards existing remote training jobs', async () => 
   assert.deepEqual(calls.ensureQueueRunning, [{ gpuIds: '0', workerId: 'worker-1' }]);
   assert.deepEqual(calls.syncRemoteJob, ['job-1']);
 });
+
+test('restart from scratch prefers getJobTrainingRoot over global getTrainingFolder', async () => {
+  const globalRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aitk-restart-global-'));
+  const customRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aitk-restart-custom-'));
+  const customJobFolder = path.join(customRoot, 'scratch-job');
+  const globalJobFolder = path.join(globalRoot, 'scratch-job');
+  fs.mkdirSync(customJobFolder, { recursive: true });
+  fs.mkdirSync(globalJobFolder, { recursive: true });
+  fs.writeFileSync(path.join(customJobFolder, 'old.safetensors'), 'old');
+  fs.writeFileSync(path.join(globalJobFolder, 'keep.safetensors'), 'keep');
+
+  const { deps, calls } = makeDeps(makeJob(), {
+    getTrainingFolder: async () => globalRoot,
+    getJobTrainingRoot: async () => customRoot,
+    pathExists: targetPath => fs.existsSync(targetPath),
+    rmPath: async (targetPath, options) => {
+      calls.removedPaths.push(targetPath);
+      await fs.promises.rm(targetPath, options);
+    },
+  });
+
+  try {
+    await restartTrainingJobFromScratch('job-1', {}, deps);
+    assert.deepEqual(calls.removedPaths, [path.resolve(customRoot, 'scratch-job')]);
+    assert.equal(fs.existsSync(customJobFolder), false);
+    assert.equal(fs.existsSync(path.join(globalJobFolder, 'keep.safetensors')), true);
+  } finally {
+    fs.rmSync(globalRoot, { recursive: true, force: true });
+    fs.rmSync(customRoot, { recursive: true, force: true });
+  }
+});
+

@@ -1,4 +1,4 @@
-export const DEFAULT_OPENROUTER_GROK_MODEL = 'x-ai/grok-4.3';
+export const DEFAULT_OPENROUTER_GROK_MODEL = 'x-ai/grok-4.7';
 export const XAI_ZDR_PROVIDER = 'xai/zdr';
 
 type OpenRouterProviderRouting = {
@@ -11,8 +11,9 @@ export function openRouterProviderRouting(
   options: { requireParameters?: boolean } = {},
 ): OpenRouterProviderRouting | undefined {
   const routing: OpenRouterProviderRouting = {};
+  const trimmedModel = model.trim();
 
-  if (model.trim() === DEFAULT_OPENROUTER_GROK_MODEL) {
+  if (trimmedModel === DEFAULT_OPENROUTER_GROK_MODEL || trimmedModel.startsWith('x-ai/grok-4')) {
     routing.order = [XAI_ZDR_PROVIDER];
   }
   if (options.requireParameters) {

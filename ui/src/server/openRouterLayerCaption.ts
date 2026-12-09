@@ -1,4 +1,4 @@
-import { arrayToBox, boxToArray, parseIdeogramCaption } from '../utils/ideogramCaption';
+import { arrayToBox, boxToArray, normalizeIdeogramColorPalette, parseIdeogramCaption } from '../utils/ideogramCaption';
 import {
   cleanString,
   extractMessageText,
@@ -22,6 +22,8 @@ type ImageSize = {
 type GenerateOpenRouterLayerCaptionOptions = {
   apiKey: string;
   imageDataUrl: string;
+  cropImageDataUrl?: string | null;
+  cropBoxPx?: [number, number, number, number] | null;
   caption: string;
   elementIndex: number;
   model?: string | null;
@@ -44,24 +46,17 @@ type OpenRouterLayerCaptionCallResult = {
   usage?: OpenRouterUsage;
 };
 
-const OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA = {
+export const OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
     desc: {
       type: 'string',
-      description: 'Concise visual description of only the selected layer target.',
+      description: 'Concise visual description of only the selected layer target (~15-60 words).',
     },
     text: {
       type: 'string',
       description: 'Readable visible text for text layers, or an empty string for object layers.',
-    },
-    bbox: {
-      type: 'array',
-      description: 'Deprecated compatibility field. Use bbox_px.',
-      items: { type: 'integer', minimum: 0 },
-      minItems: 4,
-      maxItems: 4,
     },
     bbox_px: {
       type: 'array',
@@ -108,7 +103,12 @@ export function selectedLayerInfo(caption: string, elementIndex: number): Select
   };
 }
 
-export function buildOpenRouterLayerCaptionPrompt(caption: string, elementIndex: number, imageSize?: ImageSize | null) {
+export function buildOpenRouterLayerCaptionPrompt(
+  caption: string,
+  elementIndex: number,
+  imageSize?: ImageSize | null,
+  options: { hasZoomCrop?: boolean; cropBoxPx?: [number, number, number, number] | null } = {},
+) {
   const requiredImageSize = requireImageSize(imageSize);
   const parsed = parseIdeogramCaption(caption);
   if (parsed.kind !== 'ideogram') throw new Error('Layer captioning requires an Ideogram JSON caption.');
@@ -128,11 +128,15 @@ export function buildOpenRouterLayerCaptionPrompt(caption: string, elementIndex:
   const targetLine = targetBboxPx
     ? `Target bbox_px: ${JSON.stringify(targetBboxPx)} as [ymin, xmin, ymax, xmax] pixels in the submitted ${requiredImageSize.width} x ${requiredImageSize.height} image. Describe only the content inside that region and return this target bbox_px.`
     : `No bbox exists for the selected layer. Identify the visible subject that best matches this selected-layer clue, then return a tight bbox around only that target: ${JSON.stringify(selected.targetClue)}.`;
+  const zoomLine = options.hasZoomCrop
+    ? `A second zoomed-in crop image of the target region${options.cropBoxPx ? ` (full-image pixels ${JSON.stringify(options.cropBoxPx)})` : ''} is attached for fine detail and exact small-text OCR. Always report bbox_px in Image 1 (full-image) pixel coordinates.`
+    : '';
 
   return [
     'Caption only one selected Ideogram JSON caption layer in this image.',
     imageSizeLine(requiredImageSize),
     targetLine,
+    ...(zoomLine ? [zoomLine] : []),
     '',
     'Rules:',
     '- Do not caption the whole image.',
@@ -140,8 +144,8 @@ export function buildOpenRouterLayerCaptionPrompt(caption: string, elementIndex:
     `- Pixel coordinates must be relative to the submitted ${requiredImageSize.width} x ${requiredImageSize.height} image.`,
     '- Fit bbox tightly around only the selected target; if it is cropped or occluded, box only the visible part.',
     '- If a target bbox_px was provided, keep bbox_px focused on that same selected region.',
-    '- Return desc as a concise visual description of only the selected layer target.',
-    '- For text layers, return text as the readable glyph text if visible; use an empty string if uncertain.',
+    '- Return desc as a concise visual description of only the selected layer target (concrete visual attributes, typography/material/pose, ~15-60 words, no uncertain hedging).',
+    '- For text layers, return text as the exact readable glyph text if visible; use an empty string if uncertain.',
     '- For object layers, return text as an empty string.',
     '- Return color_palette as up to 5 dominant visible colors for only the selected target, ordered by prominence, using #RRGGBB hex strings.',
     '- For text layers, include visible glyph, fill, stroke, shadow, or sign/background colors that belong to the selected text target.',
@@ -158,20 +162,12 @@ export function buildOpenRouterLayerCaptionPrompt(caption: string, elementIndex:
   ].join('\n');
 }
 
-async function callOpenRouterLayerCaption({
-  apiKey,
-  imageDataUrl,
-  model,
-  prompt,
-  fetchImpl,
-}: {
-  apiKey: string;
-  imageDataUrl: string;
-  model: string;
-  prompt: string;
-  fetchImpl: typeof fetch;
-}): Promise<OpenRouterLayerCaptionCallResult> {
-  const url = 'https://openrouter.ai/api/v1/chat/completions';
+async function sendOpenRouterLayerRequest(
+  url: string,
+  apiKey: string,
+  payload: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+) {
   const init: RequestInit = {
     method: 'POST',
     headers: {
@@ -179,38 +175,72 @@ async function callOpenRouterLayerCaption({
       'Content-Type': 'application/json',
       'X-Title': 'AI Toolkit Dataset Studio',
     },
-    body: JSON.stringify({
-      model,
-      stream: false,
-      temperature: 0,
-      max_tokens: 600,
-      provider: openRouterProviderRouting(model, { requireParameters: true }),
-      response_format: {
-        type: 'json_schema',
-        json_schema: {
-          name: 'dataset_layer_caption',
-          strict: true,
-          schema: OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA,
-        },
-      },
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: imageDataUrl } },
-          ],
-        },
-      ],
-    }),
+    body: JSON.stringify(payload),
   };
-  const response =
-    fetchImpl === fetch
-      ? await guardedFetch(url, init, 'OpenRouter layer caption')
-      : await (async () => {
-          await assertUrlAllowedByOfflineMode(url, 'OpenRouter layer caption');
-          return fetchImpl(url, init);
-        })();
+  return fetchImpl === fetch
+    ? guardedFetch(url, init, 'OpenRouter layer caption')
+    : (async () => {
+        await assertUrlAllowedByOfflineMode(url, 'OpenRouter layer caption');
+        return fetchImpl(url, init);
+      })();
+}
+
+async function callOpenRouterLayerCaption({
+  apiKey,
+  imageDataUrl,
+  cropImageDataUrl,
+  model,
+  prompt,
+  fetchImpl,
+}: {
+  apiKey: string;
+  imageDataUrl: string;
+  cropImageDataUrl?: string | null;
+  model: string;
+  prompt: string;
+  fetchImpl: typeof fetch;
+}): Promise<OpenRouterLayerCaptionCallResult> {
+  const url = 'https://openrouter.ai/api/v1/chat/completions';
+  const contentItems: Array<Record<string, unknown>> = [
+    { type: 'text', text: prompt },
+    { type: 'image_url', image_url: { url: imageDataUrl } },
+  ];
+  if (cropImageDataUrl && cropImageDataUrl.trim()) {
+    contentItems.push({ type: 'image_url', image_url: { url: cropImageDataUrl.trim() } });
+  }
+  const strictPayload: Record<string, unknown> = {
+    model,
+    stream: false,
+    temperature: 0,
+    max_tokens: 700,
+    provider: openRouterProviderRouting(model, { requireParameters: true }),
+    response_format: {
+      type: 'json_schema',
+      json_schema: {
+        name: 'dataset_layer_caption',
+        strict: true,
+        schema: OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA,
+      },
+    },
+    messages: [
+      {
+        role: 'user',
+        content: contentItems,
+      },
+    ],
+  };
+
+  let response = await sendOpenRouterLayerRequest(url, apiKey, strictPayload, fetchImpl);
+  if (!response.ok && response.status === 400) {
+    const fallbackPayload: Record<string, unknown> = {
+      ...strictPayload,
+      response_format: { type: 'json_object' },
+    };
+    const fallbackProvider = openRouterProviderRouting(model, { requireParameters: false });
+    if (fallbackProvider) fallbackPayload.provider = fallbackProvider;
+    else delete fallbackPayload.provider;
+    response = await sendOpenRouterLayerRequest(url, apiKey, fallbackPayload, fetchImpl);
+  }
 
   const data = await response.json().catch(() => null);
   if (!response.ok) {
@@ -241,19 +271,6 @@ function rawColorPalette(raw: Record<string, any>) {
   return raw.color_palette || raw.colorPalette || raw.palette || raw.colors;
 }
 
-function normalizeLayerColorPalette(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  const colors: string[] = [];
-  value.forEach(item => {
-    const color = typeof item === 'string' ? item.trim().toUpperCase() : '';
-    if (!/^#[0-9A-F]{6}$/.test(color) || seen.has(color)) return;
-    seen.add(color);
-    colors.push(color);
-  });
-  return colors.slice(0, 5);
-}
-
 export function parseLayerCaptionResponse(
   content: string,
   type: LayerType,
@@ -271,7 +288,7 @@ export function parseLayerCaptionResponse(
   if (!desc) throw new Error(`${providerName} did not return a usable layer caption.`);
   const bbox = usableCaptionBox(rawPixelBbox(parsed), imageSize);
   if (requiresBbox && !bbox) throw new Error(`${providerName} did not return a usable layer box.`);
-  const colorPalette = normalizeLayerColorPalette(rawColorPalette(parsed));
+  const colorPalette = normalizeIdeogramColorPalette(rawColorPalette(parsed), 5);
   return {
     desc,
     ...(type === 'text' && text ? { text } : {}),
@@ -287,11 +304,16 @@ export async function generateOpenRouterLayerCaption(options: GenerateOpenRouter
   const selected = selectedLayerInfo(options.caption, options.elementIndex);
   const imageSize = requireImageSize(options.imageSize);
   const model = normalizeOpenRouterBoxModel(options.model);
-  const prompt = buildOpenRouterLayerCaptionPrompt(options.caption, options.elementIndex, imageSize);
+  const hasZoomCrop = Boolean(options.cropImageDataUrl && options.cropImageDataUrl.trim());
+  const prompt = buildOpenRouterLayerCaptionPrompt(options.caption, options.elementIndex, imageSize, {
+    hasZoomCrop,
+    cropBoxPx: options.cropBoxPx,
+  });
   const fetchImpl = options.fetchImpl || fetch;
   const result = await callOpenRouterLayerCaption({
     apiKey,
     imageDataUrl: options.imageDataUrl,
+    cropImageDataUrl: options.cropImageDataUrl,
     model,
     prompt,
     fetchImpl,

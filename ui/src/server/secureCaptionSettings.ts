@@ -1,6 +1,11 @@
 import fsp from 'fs/promises';
 import { db } from './db';
-import { resolveDatasetFolder } from './encryptedDatasets';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveDatasetFolder,
+} from './plainDatasets';
 import { getDatasetsRoot } from './settings';
 
 export const SECURE_CAPTION_SYSTEM_PROMPT_SETTING_PREFIX = 'SECURE_REMOTE_CAPTION_SYSTEM_PROMPT:';
@@ -41,6 +46,11 @@ export async function validateSecureCaptionDataset(datasetName: string) {
   if (!stat?.isDirectory()) {
     throw new Error('Dataset not found');
   }
+  if (isObsoleteEncryptedDatasetFolder(datasetFolder)) {
+    throw Object.assign(new Error(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`), {
+      status: 410,
+    });
+  }
   return { datasetName: normalizedDatasetName, datasetFolder };
 }
 
@@ -59,6 +69,12 @@ export async function setSecureCaptionSystemPrompt(datasetName: string, systemPr
   }
   await db.settings.upsert(key, prompt);
   return prompt;
+}
+
+export async function deleteSecureCaptionSystemPrompt(datasetName: string) {
+  const trimmed = typeof datasetName === 'string' ? datasetName.trim() : '';
+  if (!trimmed) return;
+  await db.settings.delete(secureCaptionSystemPromptSettingKey(trimmed));
 }
 
 export async function renameSecureCaptionSystemPrompt(oldDatasetName: string, newDatasetName: string) {

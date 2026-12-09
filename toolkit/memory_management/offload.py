@@ -68,11 +68,20 @@ def is_legacy_layer_offloading(model_config) -> bool:
     return bool(getattr(model_config, "layer_offloading", False)) and get_layer_offloading_backend(model_config) == "legacy"
 
 
+def _module_uses_ostris_quant(model_config, module: torch.nn.Module, component: str = "model") -> bool:
+    qtype_attr = "qtype_te" if component == "text_encoder" else "qtype"
+    component_qtype = str(getattr(model_config, qtype_attr, "") or "").lower()
+    if is_ostris_qtype(component_qtype):
+        return True
+    return any(bool(getattr(child, "is_ostris_quantized", False)) for child in module.modules())
+
+
 def resolve_layer_offloading_backend(
     model_config,
     module: torch.nn.Module,
     device: torch.device,
     block_paths: Optional[Sequence[str]] = None,
+    component: str = "model",
 ) -> str:
     requested_backend = get_layer_offloading_backend(model_config)
     if requested_backend == "legacy":
@@ -87,7 +96,22 @@ def resolve_layer_offloading_backend(
         return "legacy"
 
     paths = list(block_paths or infer_block_paths(module))
-    if not paths or not resolve_block_layers(module, paths):
+    if not paths:
+        return "legacy"
+    layers = resolve_block_layers(module, paths)
+    if not layers:
+        return "legacy"
+
+    # BlockOffloadManager cannot safely evict/reload non-Ostris nn.Linear weights
+    # while autograd saves forward StorageImpl pointers for backward. Unless the
+    # caller explicitly pinned layer_offloading_backend='block' or the module uses
+    # Ostris packed quantization, route non-reloadable modules to legacy per-layer
+    # MemoryManager so training does not pin 100% of blocks on CUDA simultaneously.
+    if (
+        not bool(getattr(model_config, "_layer_offloading_backend_explicit", False))
+        and not _module_uses_ostris_quant(model_config, module, component)
+        and not all(BlockOffloadManager._can_reload_for_backward(layer) for _, layer in layers)
+    ):
         return "legacy"
 
     return "block"
@@ -106,7 +130,13 @@ def attach_layer_offloading(
     if not getattr(model_config, "layer_offloading", False) or offload_percent <= 0:
         return None
 
-    backend = resolve_layer_offloading_backend(model_config, module, device, block_paths)
+    backend = resolve_layer_offloading_backend(
+        model_config,
+        module,
+        device,
+        block_paths,
+        component=component,
+    )
     qtype_attr = "qtype_te" if component == "text_encoder" else "qtype"
     component_qtype = str(getattr(model_config, qtype_attr, "") or "").lower()
     ostris_requested = is_ostris_qtype(component_qtype)
@@ -134,6 +164,8 @@ def attach_layer_offloading(
             print(f"Block layer offloading unavailable for {label}: {exc} Falling back to legacy layer offloading.")
         else:
             module._aitk_layer_offloading_backend = "block"
+            if component:
+                module._aitk_layer_offloading_component = component
             return manager
 
     manager = MemoryManager.attach(

@@ -11,7 +11,6 @@ type AutoCaptionButtonProps = {
   datasetPath: string;
   datasetName: string;
   setIsAutoCaptioning?: (isAutoCaptioning: boolean) => void;
-  encryptedDatasetKeyB64?: string;
   rootCaption?: string | null;
   className?: string;
   idleLabel?: string;
@@ -20,7 +19,6 @@ export default function AutoCaptionButton({
   datasetPath,
   datasetName,
   setIsAutoCaptioning,
-  encryptedDatasetKeyB64,
   rootCaption,
   className,
   idleLabel = 'Auto Caption',
@@ -63,7 +61,7 @@ export default function AutoCaptionButton({
           () => {
             refreshJob();
           },
-          { encryptedDatasetKeyB64, datasetName, rootCaption },
+          { datasetName, rootCaption },
         )
       }
     >

@@ -1,52 +1,33 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import {
-  boolFromValue,
-  encryptedOpenRouterUploadImageDataUrl,
-  plainOpenRouterImageDataUrl,
-  positiveNumberFromValue,
-} from '@/server/openRouterImageData';
-import { generateOpenRouterBoxPatches } from '@/server/openRouterBoxes';
-import { getOpenRouterApiKey } from '@/server/settings';
 import { DatasetScopeError } from '@/server/datasetScope';
-
+import { generateOpenRouterBoxPatches } from '@/server/openRouterBoxes';
+import { plainOpenRouterImageDataUrl, positiveNumberFromValue } from '@/server/openRouterImageData';
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
+import { ENCRYPTED_DATASETS_REMOVED_CODE, ENCRYPTED_DATASETS_REMOVED_MESSAGE } from '@/server/plainDatasets';
+import { getOpenRouterApiKey } from '@/server/settings';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 async function postCommand(request: Request) {
   try {
-    const apiKey = await getOpenRouterApiKey();
     const contentType = request.headers.get('content-type') || '';
-    let caption = '';
-    let model: string | null = null;
-    let refine = false;
-    let imageWidth: number | null = null;
-    let imageHeight: number | null = null;
-    let imageDataUrl = '';
-
     if (contentType.includes('multipart/form-data')) {
-      const formData = assertGlobalPayload(await request.formData());
-
-      caption = String(formData.get('caption') || '');
-      model = String(formData.get('model') || '');
-      refine = boolFromValue(formData.get('refine'));
-      imageWidth = positiveNumberFromValue(formData.get('imageWidth'));
-      imageHeight = positiveNumberFromValue(formData.get('imageHeight'));
-      if (!imageWidth || !imageHeight) {
-        throw new Error('Image width and height are required for Auto Boxes.');
-      }
-      imageDataUrl = await encryptedOpenRouterUploadImageDataUrl(formData, 'Auto Boxes');
-    } else {
-      const body = assertGlobalPayload(await readJsonCommand(request));
-      caption = typeof body?.caption === 'string' ? body.caption : '';
-      model = typeof body?.model === 'string' ? body.model : '';
-      refine = body?.refine === true;
-      imageWidth = positiveNumberFromValue(body?.imageWidth);
-      imageHeight = positiveNumberFromValue(body?.imageHeight);
-      if (!imageWidth || !imageHeight) {
-        throw new Error('Image width and height are required for Auto Boxes.');
-      }
-      imageDataUrl = await plainOpenRouterImageDataUrl(body?.imgPath, 'Auto Boxes');
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
     }
+
+    const apiKey = await getOpenRouterApiKey();
+    const body = assertGlobalPayload(await readJsonCommand(request));
+    const caption = typeof body?.caption === 'string' ? body.caption : '';
+    const model = typeof body?.model === 'string' ? body.model : '';
+    const refine = body?.refine === true;
+    const imageWidth = positiveNumberFromValue(body?.imageWidth);
+    const imageHeight = positiveNumberFromValue(body?.imageHeight);
+    if (!imageWidth || !imageHeight) {
+      throw new Error('Image width and height are required for Auto Boxes.');
+    }
+    const imageDataUrl = await plainOpenRouterImageDataUrl(body?.imgPath, 'Auto Boxes');
 
     const result = await generateOpenRouterBoxPatches({
       apiKey,
@@ -58,8 +39,13 @@ async function postCommand(request: Request) {
     });
 
     return Response.json(result);
-  } catch (error) {
-    const status = error instanceof DatasetScopeError ? error.status : 400;
+  } catch (error: unknown) {
+    const status =
+      error instanceof DatasetScopeError
+        ? error.status
+        : error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : 400;
     return Response.json(
       { error: error instanceof Error ? error.message : 'Failed to create boxes with OpenRouter.' },
       { status },

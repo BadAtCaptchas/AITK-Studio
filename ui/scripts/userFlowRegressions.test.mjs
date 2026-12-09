@@ -69,7 +69,7 @@ test('caption save success updates only the baseline when typing or navigating d
     const args = { useCallback: fn => fn, isPlainTextCaptionItem: () => true, selectedKeyRef, latestCaptionRef,
       captionCache: cache, apiClient: { post: () => pending.promise }, onPlainItemCaptioned: undefined,
       setCaptionText: value => { caption = value; }, setSavedCaption: value => { saved = value; },
-      writeCaptionCache: (key, value) => cache.set(key, value), encryptedCaptionPaths: null, encryptedKey: null, onSaveEncryptedCaption: null };
+      writeCaptionCache: (key, value) => cache.set(key, value) };
     const run = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn saveCaptionForItem;')(...Object.values(args));
     const save = run({ kind: 'plain', path: '/image.png' }, 'image', 'first');
     latestCaptionRef.current = 'newer'; caption = 'newer'; cache.set('image', { caption: 'newer', saved: 'old', loaded: true });
@@ -115,7 +115,7 @@ test('upload queue retains all-failed and mixed failures and closes only complet
   for (const results of [['error'], ['done', 'error'], ['done']]) {
     let closed = false, cleared = false, completed = 0, uploading = false;
     const entries = results.map((_, id) => ({ id, file: { name: `image${id}.png` } }));
-    const args = { useCallback: fn => fn, batchGenerationRef: { current: 0 }, abortRef: { current: false }, MAX_CONCURRENT: 3,
+    const args = { useCallback: fn => fn, batchGenerationRef: { current: 0 }, batchAbortControllerRef: { current: null }, AbortController, abortRef: { current: false }, MAX_CONCURRENT: 3,
       planDatasetUploads, crypto, uploadSingleFile: async entry => results[entry.id], setIsUploading: value => { uploading = value; },
       modalInfoRef: { current: { onComplete: () => completed++ } }, setModalInfo: value => { closed = value === null; },
       resetState: () => { cleared = true; }, setErrorCount() {}, setFileEntries() {} };
@@ -154,7 +154,7 @@ test('caption failure preserves drafts and a second save persists edits typed du
   const args = { useCallback: fn => fn, isPlainTextCaptionItem: () => true, selectedKeyRef, latestCaptionRef,
     captionCacheRef: { current: cache }, apiClient: { post(_url, body) { const d = deferred(); requests.push({ ...d, body }); return d.promise; } },
     onPlainItemCaptioned: undefined, setCaptionText: value => { caption = value; }, setSavedCaption: value => { saved = value; },
-    writeCaptionCache: (key, value) => cache.set(key, value), encryptedCaptionPaths: null, encryptedKey: null, onSaveEncryptedCaption: null };
+    writeCaptionCache: (key, value) => cache.set(key, value) };
   const save = new Function(...Object.keys(args), stripTypeScriptTypes(code) + '\nreturn saveCaptionForItem;')(...Object.values(args));
   const first = save({ kind: 'plain', path: '/a.png' }, 'a', caption);
   caption = latestCaptionRef.current = 'newer'; requests[0].resolve({ data: {} }); await first;

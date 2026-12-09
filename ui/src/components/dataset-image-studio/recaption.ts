@@ -50,6 +50,12 @@ type RecaptionStorageScope = {
 const RECAPTION_SETTINGS_STORAGE_PREFIX = 'aitk.datasetEditor.recaptionSettings.v1';
 const LEGACY_RECAPTION_QUEUE_STORAGE_PREFIX = 'aitk.datasetEditor.recaptionQueue.v1';
 const RECAPTION_QUEUE_STORAGE_PREFIX = 'aitk.datasetEditor.recaptionQueue.v2';
+const RETIRED_OPENROUTER_MODELS = new Set([
+  'x-ai/grok-4-fast',
+  'x-ai/grok-4.1-fast',
+  'x-ai/grok-4.3',
+  'x-ai/grok-2-vision-1212',
+]);
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -62,14 +68,31 @@ function recaptionScopedStorageKey(prefix: string, { datasetName, datasetPath, w
   const scope = (datasetPath || workerID || 'global').trim();
   return `${prefix}:${encodeURIComponent(scope)}:${encodeURIComponent(dataset)}`;
 }
+export function isLocalOnlyVisionModelId(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (!trimmed.includes('/')) return true;
+  if (/^(?:hf\.co|huggingface\.co)\//i.test(trimmed)) return true;
+  if (/-gguf(?::|$)/i.test(trimmed)) return true;
+  return trimmed === DEFAULT_OLLAMA_VISION_MODEL;
+}
 function normalizeRecaptionSettingsPreset(value: unknown): RecaptionSettingsPreset {
   const parsed = isRecord(value) ? value : {};
   const provider = normalizeRecaptionProvider(parsed.provider);
   const fallbackModel = provider === 'openrouter' ? DEFAULT_OPENROUTER_BOX_MODEL : DEFAULT_OLLAMA_VISION_MODEL;
+  const rawModel = stringValue(parsed.model).trim();
+  const normalizedModel =
+    provider === 'openrouter'
+      ? !rawModel || RETIRED_OPENROUTER_MODELS.has(rawModel) || isLocalOnlyVisionModelId(rawModel)
+        ? DEFAULT_OPENROUTER_BOX_MODEL
+        : rawModel
+      : !rawModel || !isLocalOnlyVisionModelId(rawModel)
+        ? fallbackModel
+        : rawModel;
   const maxNewTokens = Number(parsed.maxNewTokens);
   return {
     provider,
-    model: stringValue(parsed.model).trim() || fallbackModel,
+    model: normalizedModel,
     outputFormat: normalizeRecaptionOutputFormat(parsed.outputFormat),
     prompt: stringValue(parsed.prompt).trim() ? stringValue(parsed.prompt) : defaultImageCaptionPrompt,
     systemPrompt: stringValue(parsed.systemPrompt),
@@ -194,9 +217,11 @@ export function modelOptionsForRecaptionProvider(
 export function nextAutoBoxModelForProvider(provider: StudioBoxProvider, currentModel: string) {
   const trimmed = currentModel.trim();
   if (provider === 'openrouter') {
-    return !trimmed || trimmed.startsWith('qwen3.5:') ? DEFAULT_OPENROUTER_BOX_MODEL : trimmed;
+    return !trimmed || isLocalOnlyVisionModelId(trimmed) || RETIRED_OPENROUTER_MODELS.has(trimmed)
+      ? DEFAULT_OPENROUTER_BOX_MODEL
+      : trimmed;
   }
-  return !trimmed || trimmed === DEFAULT_OPENROUTER_BOX_MODEL ? DEFAULT_OLLAMA_VISION_MODEL : trimmed;
+  return !trimmed || !isLocalOnlyVisionModelId(trimmed) ? DEFAULT_OLLAMA_VISION_MODEL : trimmed;
 }
 export function nextRecaptionModelForProvider(
   provider: RecaptionProvider,
@@ -205,14 +230,16 @@ export function nextRecaptionModelForProvider(
 ) {
   const trimmed = currentModel.trim();
   if (provider === 'openrouter') {
-    return !trimmed || trimmed.startsWith('qwen3.5:') || trimmed.startsWith('gemma4:')
+    return !trimmed || isLocalOnlyVisionModelId(trimmed) || RETIRED_OPENROUTER_MODELS.has(trimmed)
       ? DEFAULT_OPENROUTER_BOX_MODEL
       : trimmed;
   }
   if (provider === 'remote_ollama') {
-    return remoteModelOptions.some(option => option.value === trimmed) ? trimmed : remoteModelOptions[0]?.value || '';
+    return remoteModelOptions.some(option => option.value === trimmed)
+      ? trimmed
+      : remoteModelOptions[0]?.value || DEFAULT_OLLAMA_VISION_MODEL;
   }
-  return !trimmed || trimmed === DEFAULT_OPENROUTER_BOX_MODEL ? DEFAULT_OLLAMA_VISION_MODEL : trimmed;
+  return !trimmed || !isLocalOnlyVisionModelId(trimmed) ? DEFAULT_OLLAMA_VISION_MODEL : trimmed;
 }
 export function promptForRecaptionOutputFormat(format: RecaptionOutputFormat, currentPrompt: string) {
   const trimmed = currentPrompt.trim();
@@ -227,20 +254,4 @@ export function maxNewTokensForRecaptionOutputFormat(format: RecaptionOutputForm
 }
 export function normalizedRecaptionMaxNewTokens(value: number) {
   return Math.max(1, Math.floor(Number(value) || 1));
-}
-export function appendRecaptionFields(
-  formData: FormData,
-  settings: RecaptionSettingsPreset,
-  existingCaption: string,
-  datasetName: string,
-) {
-  formData.append('provider', settings.provider);
-  formData.append('model', settings.model);
-  formData.append('outputFormat', settings.outputFormat);
-  formData.append('prompt', settings.prompt);
-  formData.append('systemPrompt', settings.systemPrompt);
-  formData.append('existingCaption', existingCaption);
-  formData.append('datasetName', datasetName);
-  formData.append('remoteWorkerId', settings.remoteWorkerId);
-  formData.append('maxNewTokens', String(settings.maxNewTokens));
 }

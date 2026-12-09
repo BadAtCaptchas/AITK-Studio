@@ -1,12 +1,18 @@
-import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
-import { DATASET_TEXT_CAPTION_EXTENSIONS, deleteCaptionSidecars } from './captionFiles';
-import { findEncryptedDatasetRoot } from './encryptedDatasets';
+import { isLayeredImageAssetPath } from '../domain/layeredImages';
+import {
+  DATASET_CAPTION_SIDECAR_EXTENSIONS,
+  DATASET_TEXT_CAPTION_EXTENSIONS,
+  captionSidecarPath,
+} from './captionFiles';
+import { DATASET_MEDIA_EXTENSIONS } from './datasetImages';
+import { invalidateDatasetListingForPath } from './datasetListing';
+import { DatasetMutationPathError, resolveDatasetMutationPath } from './datasetMutationPaths';
 import { deleteLayeredImageForPath } from './layeredImages';
+import { ENCRYPTED_DATASETS_REMOVED_MESSAGE, findObsoleteEncryptedDatasetRoot } from './plainDatasets';
 import { deleteSampleLayers } from './sampleLayers';
 import { deleteSampleMetadata } from './sampleMetadata';
-import { isLayeredImageAssetPath } from '../domain/layeredImages';
 
 export type ImageDeleteItemResult = {
   imgPath: string;
@@ -35,20 +41,9 @@ export class ImageDeleteError extends Error {
   }
 }
 
-const MEDIA_EXTENSIONS = new Set([
-  '.jpg',
-  '.jpeg',
-  '.png',
-  '.bmp',
-  '.gif',
+const MEDIA_EXTENSIONS = new Set<string>([
+  ...DATASET_MEDIA_EXTENSIONS,
   '.tiff',
-  '.webp',
-  '.jxl',
-  '.mp4',
-  '.mp3',
-  '.wav',
-  '.flac',
-  '.ogg',
   ...DATASET_TEXT_CAPTION_EXTENSIONS,
 ]);
 
@@ -57,36 +52,101 @@ function isPathInside(parent: string, child: string) {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function ensureImagePaths(value: unknown) {
+function isMissing(error: unknown): boolean {
+  return !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
+}
+
+function ensureImagePaths(value: unknown): string[] {
   if (!Array.isArray(value)) throw new ImageDeleteError('imgPaths must be an array');
   const paths = value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
   if (paths.length === 0) throw new ImageDeleteError('No images were selected');
   return Array.from(new Set(paths));
 }
 
-function validatePlainImagePaths(imgPaths: string[], datasetsRoot: string, trainingRoot: string) {
-  const allowedRoots = [datasetsRoot, trainingRoot].map(root => path.resolve(root));
-  const resolvedDatasetsRoot = path.resolve(datasetsRoot);
+async function deleteSafeCaptionSidecars(canonicalRoot: string, canonicalMediaPath: string) {
+  for (const extension of DATASET_CAPTION_SIDECAR_EXTENSIONS) {
+    const candidate = captionSidecarPath(canonicalMediaPath, extension);
+    const lstat = await fsp.lstat(candidate).catch(error => {
+      if (isMissing(error)) return null;
+      throw error;
+    });
+    if (!lstat) continue;
+    if (lstat.isSymbolicLink()) {
+      throw new ImageDeleteError('Invalid caption sidecar path');
+    }
+    const resolved = await resolveDatasetMutationPath(canonicalRoot, candidate);
+    await fsp.rm(resolved.canonicalPath, { force: true });
+  }
+}
 
-  return imgPaths.map(imgPath => {
-    const normalized = path.resolve(imgPath);
-    if (isLayeredImageAssetPath(normalized)) throw new ImageDeleteError('Delete the composite to remove a layered document');
-    const isWithinAllowedRoot = allowedRoots.some(root => isPathInside(root, normalized));
-    if (!isWithinAllowedRoot) {
+async function resolveValidatedDeleteTarget(
+  imgPath: string,
+  datasetsRoot: string,
+  trainingRoot: string,
+): Promise<{
+  imgPath: string;
+  normalized: string;
+  scope: 'dataset' | 'training';
+  canonicalRoot: string;
+  canonicalPath: string | null;
+}> {
+  const normalized = path.resolve(imgPath);
+  if (isLayeredImageAssetPath(normalized)) {
+    throw new ImageDeleteError('Delete the composite to remove a layered document');
+  }
+
+  const resolvedDatasetsRoot = path.resolve(datasetsRoot);
+  const resolvedTrainingRoot = path.resolve(trainingRoot);
+  const inDatasetsLexical = isPathInside(resolvedDatasetsRoot, normalized);
+  const inTrainingLexical = !inDatasetsLexical && isPathInside(resolvedTrainingRoot, normalized);
+
+  if (!inDatasetsLexical && !inTrainingLexical) {
+    throw new ImageDeleteError('Invalid image path');
+  }
+
+  const extension = path.extname(normalized).toLowerCase();
+  if (!MEDIA_EXTENSIONS.has(extension)) {
+    throw new ImageDeleteError('Unsupported media path');
+  }
+
+  if (inDatasetsLexical && findObsoleteEncryptedDatasetRoot(normalized, resolvedDatasetsRoot)) {
+    throw new ImageDeleteError(ENCRYPTED_DATASETS_REMOVED_MESSAGE, 410);
+  }
+
+  const activeRoot = inDatasetsLexical ? resolvedDatasetsRoot : resolvedTrainingRoot;
+  const scope: 'dataset' | 'training' = inDatasetsLexical ? 'dataset' : 'training';
+
+  try {
+    const target = await resolveDatasetMutationPath(activeRoot, normalized, { allowMissingLeaf: true });
+    if (scope === 'dataset') {
+      if (isLayeredImageAssetPath(path.relative(target.canonicalRoot, target.canonicalPath))) {
+        throw new ImageDeleteError('Delete the composite to remove a layered document');
+      }
+      if (findObsoleteEncryptedDatasetRoot(target.canonicalPath, target.canonicalRoot)) {
+        throw new ImageDeleteError(ENCRYPTED_DATASETS_REMOVED_MESSAGE, 410);
+      }
+    }
+    const entryStat = await fsp.lstat(target.entryPath).catch(error => {
+      if (isMissing(error)) return null;
+      throw error;
+    });
+    if (!entryStat) {
+      return { imgPath, normalized, scope, canonicalRoot: target.canonicalRoot, canonicalPath: null };
+    }
+    if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
       throw new ImageDeleteError('Invalid image path');
     }
-
-    if (findEncryptedDatasetRoot(normalized, resolvedDatasetsRoot)) {
-      throw new ImageDeleteError('Encrypted dataset objects must be deleted through the encrypted dataset API', 403);
+    return { imgPath, normalized, scope, canonicalRoot: target.canonicalRoot, canonicalPath: target.canonicalPath };
+  } catch (error) {
+    if (error instanceof ImageDeleteError) throw error;
+    if (error instanceof DatasetMutationPathError) throw new ImageDeleteError('Invalid image path');
+    if (isMissing(error)) {
+      // Parent directory does not exist under an existing root -> verify no ancestor symlink escapes root.
+      const canonicalRoot = await fsp.realpath(activeRoot).catch(() => activeRoot);
+      return { imgPath, normalized, scope, canonicalRoot, canonicalPath: null };
     }
-
-    const extension = path.extname(normalized).toLowerCase();
-    if (!MEDIA_EXTENSIONS.has(extension)) {
-      throw new ImageDeleteError('Unsupported media path');
-    }
-
-    return { imgPath, normalized };
-  });
+    throw error;
+  }
 }
 
 export async function deletePlainImagePaths(
@@ -95,21 +155,31 @@ export async function deletePlainImagePaths(
   trainingRoot: string,
 ): Promise<ImageDeleteBulkResult> {
   const imgPaths = ensureImagePaths(rawImgPaths);
-  const validated = validatePlainImagePaths(imgPaths, datasetsRoot, trainingRoot);
+  const validated = await Promise.all(
+    imgPaths.map(imgPath => resolveValidatedDeleteTarget(imgPath, datasetsRoot, trainingRoot)),
+  );
   const results: ImageDeleteItemResult[] = [];
   const removedPaths: string[] = [];
 
   for (const item of validated) {
     try {
-      if (!fs.existsSync(item.normalized)) {
+      if (!item.canonicalPath) {
         results.push({ imgPath: item.imgPath, deleted: false, skipped: true });
         continue;
       }
-      const deletedGroup = await deleteLayeredImageForPath(item.normalized, datasetsRoot);
-      if (!deletedGroup) { await deleteSampleLayers(item.normalized); await deleteSampleMetadata(item.normalized); await fsp.unlink(item.normalized); }
-      const extension = path.extname(item.normalized).toLowerCase();
+      const deletedGroup =
+        item.scope === 'dataset' ? await deleteLayeredImageForPath(item.canonicalPath, datasetsRoot) : false;
+      if (!deletedGroup) {
+        await deleteSampleLayers(item.canonicalPath);
+        await deleteSampleMetadata(item.canonicalPath);
+        await fsp.unlink(item.canonicalPath);
+      }
+      const extension = path.extname(item.canonicalPath).toLowerCase();
       if (!DATASET_TEXT_CAPTION_EXTENSIONS.includes(extension)) {
-        deleteCaptionSidecars(item.normalized);
+        await deleteSafeCaptionSidecars(item.canonicalRoot, item.canonicalPath);
+      }
+      if (item.scope === 'dataset') {
+        invalidateDatasetListingForPath(item.canonicalPath);
       }
       removedPaths.push(item.imgPath);
       results.push({ imgPath: item.imgPath, deleted: true });

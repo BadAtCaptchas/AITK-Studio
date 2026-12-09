@@ -15,11 +15,12 @@ export async function idempotentStart(jobID: string, key: string | undefined, st
       const job = await db.jobs.findById(jobID);
       if (!job) throw new JobStartError({ error: 'Job not found' }, 404);
       if (row && isRecord(row.value)) {
-        if (
-          row.value.accepted === true ||
-          job.attempt_id !== row.value.beforeAttempt ||
-          ['queued', 'starting', 'running', 'stopping'].includes(job.status)
-        ) {
+        const isActiveStatus = ['queued', 'starting', 'remote-starting', 'running', 'stopping'].includes(job.status);
+        const hasAttemptRecord =
+          job.attempt_id != null &&
+          job.attempt_id !== row.value.beforeAttempt &&
+          Boolean(await db.runtime.get(`attempt:${job.attempt_id}`));
+        if (row.value.accepted === true || isActiveStatus || hasAttemptRecord) {
           await db.runtime.compareAndSwap(recordKey, row.version, { ...row.value, accepted: true });
           return job;
         }
@@ -34,15 +35,23 @@ export async function idempotentStart(jobID: string, key: string | undefined, st
         )
           throw new JobStartError({ error: 'Start command is busy; retry', code: 'START_BUSY' }, 409);
       }
-      const result = await start();
-      const current = await db.runtime.get(recordKey);
-      if (current)
-        await db.runtime.compareAndSwap(recordKey, current.version, {
-          jobID,
-          accepted: true,
-          completedAt: new Date().toISOString(),
-        });
-      return result;
+      try {
+        const result = await start();
+        const current = await db.runtime.get(recordKey);
+        if (current)
+          await db.runtime.compareAndSwap(recordKey, current.version, {
+            jobID,
+            accepted: true,
+            completedAt: new Date().toISOString(),
+          });
+        return result;
+      } catch (error) {
+        const current = await db.runtime.get(recordKey);
+        if (current && isRecord(current.value) && current.value.accepted !== true) {
+          await db.runtime.delete(recordKey, current.version).catch(() => undefined);
+        }
+        throw error;
+      }
     },
     { waitMs: 5_000 },
   ).catch((error: unknown) => {

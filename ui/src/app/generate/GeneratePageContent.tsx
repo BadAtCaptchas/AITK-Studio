@@ -880,6 +880,7 @@ export function GeneratePageContent() {
       );
       if (!generationMounted.current) return;
       setInlineImagePath(res.data.imagePath || res.data.image_path || '');
+      setStatus('idle');
     } catch (error: any) {
       if (!generationMounted.current) return;
       if (abortController.signal.aborted || error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
@@ -892,6 +893,7 @@ export function GeneratePageContent() {
       const message = error.response?.data?.error || 'Failed to generate image.';
       setInlineError(message);
       setStatus('error');
+      scheduleStatusIdle();
     } finally {
       if (inlineAbortControllerRef.current === abortController) {
         inlineAbortControllerRef.current = null;
@@ -900,8 +902,6 @@ export function GeneratePageContent() {
         setCancelRequested(false);
         if (generationCanceled) {
           setStatus('idle');
-        } else {
-          scheduleStatusIdle();
         }
       }
     }

@@ -140,7 +140,7 @@ class LayeredImportTests(LayeredTestCase):
 
     def test_encrypted_target_and_invalid_manifest_are_rejected(self):
         (self.dataset / ".aitk_encrypted_dataset.json").write_text("{}")
-        with self.assertRaisesRegex(LayeredDatasetError, "encrypted"):
+        with self.assertRaisesRegex(LayeredDatasetError, "ENCRYPTED_DATASETS_REMOVED"):
             self.import_ora()
         (self.dataset / ".aitk_encrypted_dataset.json").unlink()
         _, sample = self.import_ora()

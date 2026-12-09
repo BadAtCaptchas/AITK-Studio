@@ -8,8 +8,9 @@ import {
   type LayeredImageManifest,
 } from '../domain/layeredImages';
 import sharp from 'sharp';
+import { invalidateDatasetListingForPath } from './datasetListing';
+import { isObsoleteEncryptedDatasetFolder } from './plainDatasets';
 import { isPathInside, resolveDatasetDirectoryInsideRoot } from './remoteCaptionSecurity';
-import { isEncryptedDatasetFolder } from './encryptedDatasets';
 
 export class LayeredImageError extends Error {
   constructor(
@@ -47,8 +48,8 @@ export async function safeLayeredFile(root: string, relativePath: string): Promi
 export async function listLayeredImages(root: string): Promise<LayeredImageManifest[]> {
   const directory = path.join(root, '.layers');
   if (!fs.existsSync(directory)) return [];
-  if (isEncryptedDatasetFolder(root))
-    throw new LayeredImageError('Layered image groups are not supported in encrypted datasets');
+  if (isObsoleteEncryptedDatasetFolder(root))
+    throw new LayeredImageError('Layered image groups are not supported in encrypted datasets', 410);
   if ((await fsp.lstat(directory)).isSymbolicLink())
     throw new LayeredImageError('Layer directory cannot be a symbolic link');
   const entries = await fsp.readdir(directory, { withFileTypes: true });
@@ -137,6 +138,7 @@ export async function deleteLayeredImage(root: string, manifest: LayeredImageMan
   // Only unlink validated manifest-owned files; never recursively delete a user-controlled directory.
   for (const asset of paths) await fsp.unlink(asset);
   await fsp.rmdir(path.join(root, '.layers', manifest.id)).catch(() => undefined);
+  invalidateDatasetListingForPath(root);
 }
 
 export async function copyLayeredImage(
@@ -150,8 +152,8 @@ export async function copyLayeredImage(
     if (signal?.aborted) throw new LayeredImageError('Layered import cancelled', 499);
   };
   checkAbort();
-  if (isEncryptedDatasetFolder(destination))
-    throw new LayeredImageError('Layered documents cannot be copied into encrypted datasets');
+  if (isObsoleteEncryptedDatasetFolder(destination))
+    throw new LayeredImageError('Layered documents cannot be copied into encrypted datasets', 410);
   const canonicalDestination = await fsp.realpath(destination);
   const layerDirectory = path.join(canonicalDestination, '.layers');
   await fsp.mkdir(layerDirectory, { recursive: true });
@@ -214,6 +216,7 @@ export async function copyLayeredImage(
     checkAbort();
     await fsp.rename(temporaryManifest, manifestPath);
     created.push(manifestPath);
+    invalidateDatasetListingForPath(canonicalDestination);
     return next;
   } catch (error) {
     // Remove visible assets before the pending marker stops hiding them.
@@ -273,6 +276,7 @@ export async function saveLayeredCaptions(
           await fsp.writeFile(captionPath, captionText);
           throw error;
         }
+        invalidateDatasetListingForPath(root);
       } finally {
         await fsp.rm(temporary, { force: true }).catch(() => undefined);
       }

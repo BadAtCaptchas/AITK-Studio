@@ -117,26 +117,14 @@ async function parseJsonCommand(
 }
 
 export function parseJobStartCommand(value: Record<string, unknown>): JobStartRequest {
-  const allowed = new Set(['encryptedDatasetKeys', 'durableEncryptedDatasetKeys', 'background', 'idempotencyKey']);
-  if (Object.keys(value).some(key => !allowed.has(key))) throw new CommandInputError('Unknown job start field');
-  for (const key of ['durableEncryptedDatasetKeys', 'background']) {
-    if (value[key] !== undefined && typeof value[key] !== 'boolean') throw new CommandInputError(`Invalid ${key}`);
+  if (value.encryptedDatasetKeys !== undefined || value.durableEncryptedDatasetKeys !== undefined) {
+    throw new CommandInputError('Encrypted datasets have been removed.', 410, 'ENCRYPTED_DATASETS_REMOVED');
   }
-  const keys = value.encryptedDatasetKeys;
-  if (
-    keys !== undefined &&
-    (!Array.isArray(keys) ||
-      keys.length > 1000 ||
-      keys.some(
-        key =>
-          !isRecord(key) ||
-          typeof key.datasetPath !== 'string' ||
-          !key.datasetPath ||
-          typeof key.keyB64 !== 'string' ||
-          !/^[a-zA-Z0-9+/]{43}=$/.test(key.keyB64),
-      ))
-  )
-    throw new CommandInputError('Invalid encryptedDatasetKeys');
+  const allowed = new Set(['background', 'idempotencyKey']);
+  if (Object.keys(value).some(key => !allowed.has(key))) throw new CommandInputError('Unknown job start field');
+  if (value.background !== undefined && typeof value.background !== 'boolean') {
+    throw new CommandInputError('Invalid background');
+  }
   if (
     value.idempotencyKey !== undefined &&
     (typeof value.idempotencyKey !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(value.idempotencyKey))
@@ -144,13 +132,7 @@ export function parseJobStartCommand(value: Record<string, unknown>): JobStartRe
     throw new CommandInputError('Invalid idempotencyKey');
   }
   return {
-    ...(Array.isArray(keys)
-      ? {
-          encryptedDatasetKeys: keys.map(key => ({ datasetPath: String(key.datasetPath), keyB64: String(key.keyB64) })),
-        }
-      : {}),
     background: value.background === true,
-    durableEncryptedDatasetKeys: value.durableEncryptedDatasetKeys === true,
     ...(typeof value.idempotencyKey === 'string' ? { idempotencyKey: value.idempotencyKey } : {}),
   };
 }

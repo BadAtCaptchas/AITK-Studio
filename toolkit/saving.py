@@ -52,9 +52,20 @@ def convert_checkpoint_to_safetensors(path_to_file: str, output_path: Optional[s
     return output_path
 
 
+def _parse_slice_component(component: str) -> Union[int, slice]:
+    text = component.strip()
+    if ":" not in text:
+        return int(text)
+    parts = text.split(":")
+    if len(parts) > 3:
+        raise ValueError(f"Invalid slice expression: {component!r}")
+    parsed = [int(p.strip()) if p.strip() else None for p in parts]
+    return slice(*parsed)
+
+
 def get_slices_from_string(s: str) -> tuple:
     slice_strings = s.split(',')
-    slices = [eval(f"slice({component.strip()})") for component in slice_strings]
+    slices = [_parse_slice_component(component) for component in slice_strings]
     return tuple(slices)
 
 
@@ -208,7 +219,7 @@ def save_lora_from_diffusers(
     for key, value in lora_state_dict.items():
         # todo verify if this works with ssd
         # test encoders share keys for some reason
-        if key.begins_with('lora_te'):
+        if key.startswith('lora_te'):
             converted_state_dict[key] = value.detach().to('cpu', dtype=save_dtype)
         else:
             converted_key = key
@@ -358,8 +369,8 @@ def get_lora_keymap_from_model_keymap(model_keymap: 'OrderedDict') -> 'OrderedDi
             key = key.replace('conditioner.embedders.1', 'lora_te2')
             if value.startswith('te0') or value.startswith('te1'):
                 value = f"lora_{value}"
-            value.replace('lora_te1', 'lora_te2')
-            value.replace('lora_te0', 'lora_te1')
+            value = value.replace('lora_te1', 'lora_te2')
+            value = value.replace('lora_te0', 'lora_te1')
 
         key = key.replace('cond_stage_model.transformer', 'lora_te')
 

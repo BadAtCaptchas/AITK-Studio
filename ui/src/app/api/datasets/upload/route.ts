@@ -1,16 +1,18 @@
-import { DATASET_MIGRATION_MESSAGE, DATASET_MIGRATION_REQUIRED } from '@/server/datasetDecryption';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-// src/app/api/datasets/upload/route.ts
-import fs from 'fs';
 import { randomUUID } from 'crypto';
-import { publishDatasetUpload } from '@/server/datasetUploadReservation';
-import { planDatasetUploads } from '@/utils/datasetUploadPlan';
-import { normalizeStoragePathSetting } from '@/server/pathContainment';
-import { writeFile, mkdir } from 'fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve, relative, sep } from 'path';
-import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
-import { isEncryptedDatasetFolder, writeDatasetImportMetadata } from '@/server/encryptedDatasets';
+import fs from 'fs';
+import { mkdir, writeFile } from 'fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path';
+import { invalidateDatasetListingForPath } from '@/server/datasetListing';
 import { resolveDatasetScope } from '@/server/datasetScope';
+import { publishDatasetUpload } from '@/server/datasetUploadReservation';
+import { normalizeStoragePathSetting } from '@/server/pathContainment';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  writeDatasetImportMetadata,
+} from '@/server/plainDatasets';
+import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
 import {
   cleanupStagedUpload,
   decodedUploadHeader,
@@ -18,7 +20,8 @@ import {
   moveStagedUploadNoReplace,
   streamRequestToStagingFile,
 } from '@/server/streamedUpload';
-
+import { planDatasetUploads } from '@/utils/datasetUploadPlan';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 const MAX_STREAMED_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_MULTIPART_REQUEST_BYTES = 256 * 1024 * 1024;
@@ -152,7 +155,6 @@ function forwardedStreamHeaders(request: Request) {
     'x-aitk-relative-path',
     'x-aitk-source-folder',
     'x-aitk-fail-if-dataset-exists',
-    'x-aitk-encrypted-object-path',
   ]) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
@@ -170,8 +172,12 @@ async function streamPlainDatasetFile(request: Request) {
   const requestedRelativePath = decodedUploadHeader(request, 'x-aitk-relative-path', 2_048);
   const sourceFolderPath = decodedUploadHeader(request, 'x-aitk-source-folder', 4_096);
   const encryptedObjectPath = decodedUploadHeader(request, 'x-aitk-encrypted-object-path', 2_048);
-  if (encryptedObjectPath)
-    return Response.json({ error: DATASET_MIGRATION_MESSAGE, code: DATASET_MIGRATION_REQUIRED }, { status: 410 });
+  if (encryptedObjectPath) {
+    return Response.json(
+      { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+      { status: 410 },
+    );
+  }
   const failIfDatasetExists = request.headers.get('x-aitk-fail-if-dataset-exists') === '1';
 
   if (!datasetName) return Response.json({ error: 'Dataset name is required' }, { status: 400 });
@@ -198,31 +204,41 @@ async function streamPlainDatasetFile(request: Request) {
   ) {
     return Response.json({ error: 'Dataset already exists' }, { status: 409 });
   }
-  if (encryptedObjectPath || isEncryptedDatasetFolder(uploadDir))
-    return Response.json({ error: DATASET_MIGRATION_MESSAGE, code: DATASET_MIGRATION_REQUIRED }, { status: 410 });
+  if (isObsoleteEncryptedDatasetFolder(uploadDir)) {
+    return Response.json(
+      { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+      { status: 410 },
+    );
+  }
 
   const relativeFilePath = requestedRelativePath
     ? cleanRelativeUploadPath(requestedRelativePath, originalFilename)
     : cleanUploadFileName(originalFilename);
   const targetPath = resolve(uploadDir, relativeFilePath);
   assertedRelativeUploadPath(uploadDir, targetPath);
-  if (!(await normalizeStoragePathSetting(targetPath, datasetsRoot))) throw new InvalidUploadError('Upload path escapes datasets root');
+  if (!(await normalizeStoragePathSetting(targetPath, datasetsRoot))) {
+    throw new InvalidUploadError('Upload path escapes datasets root');
+  }
 
+  // Stage in a hidden root directory so failed or aborted uploads never leave
+  // empty phantom dataset folders inside datasetsRoot.
+  const stagingRoot = join(resolve(datasetsRoot), '.aitk-upload-staging');
   let stagingPath: string | null = null;
   try {
-    const staged = await streamRequestToStagingFile(request, dirname(targetPath), {
+    const staged = await streamRequestToStagingFile(request, stagingRoot, {
       maxBytes: MAX_STREAMED_FILE_BYTES,
       prefix: 'dataset-upload',
     });
     const pendingUploadPath = staged.stagingPath;
     stagingPath = pendingUploadPath;
-    await mkdir(uploadDir, { recursive: true });
+    await mkdir(dirname(targetPath), { recursive: true });
     await publishDatasetUpload(uploadDir, targetPath, groupID, async () => {
       await moveStagedUploadNoReplace(pendingUploadPath, targetPath);
       stagingPath = null;
     });
     const targetRelative = assertedRelativeUploadPath(uploadDir, targetPath);
     await writeDatasetImportMetadataBestEffort(uploadDir, sourceFolderPath);
+    invalidateDatasetListingForPath(uploadDir);
     return Response.json({ message: 'File uploaded successfully', files: [targetRelative], uploadGroup: groupID });
   } finally {
     await cleanupStagedUpload(stagingPath);
@@ -238,12 +254,18 @@ export async function POST(request: Request) {
     if (contentType !== 'multipart/form-data') {
       return Response.json({ error: 'Unsupported dataset upload content type' }, { status: 415 });
     }
-    // Next's FormData parser buffers the request, so reject an oversized body
-    // from its declared length before parsing it into memory.
     assertMultipartRequestLength(request);
     const formData = assertGlobalPayload(await request.formData());
     const workerValue = formData.get('worker_id');
     const workerID = typeof workerValue === 'string' && workerValue ? workerValue : 'local';
+
+    const encrypted = formData.get('encrypted') === '1';
+    if (encrypted) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
+    }
 
     const files = formData.getAll('files');
     assertMultipartUploadBounds(files);
@@ -273,9 +295,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const encrypted = formData.get('encrypted') === '1';
-    if (encrypted)
-      return Response.json({ error: DATASET_MIGRATION_MESSAGE, code: DATASET_MIGRATION_REQUIRED }, { status: 410 });
     const preserveRelativePaths = formData.get('preserveRelativePaths') === '1';
     const failIfDatasetExists = formData.get('failIfDatasetExists') === '1';
     const rawSourceFolderPath = formData.get('sourceFolderPath');
@@ -290,7 +309,6 @@ export async function POST(request: Request) {
       relativePaths = parsed.map(value => (typeof value === 'string' ? value : ''));
     }
 
-    // Create upload directory if it doesn't exist
     const uploadDir = resolveDatasetUploadDir(datasetsRoot, datasetName);
 
     if (
@@ -302,32 +320,44 @@ export async function POST(request: Request) {
       return Response.json({ error: 'Dataset already exists' }, { status: 409 });
     }
 
-    await mkdir(uploadDir, { recursive: true });
+    if (isObsoleteEncryptedDatasetFolder(uploadDir)) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
+    }
 
-    if (encrypted || isEncryptedDatasetFolder(uploadDir))
-      return Response.json({ error: DATASET_MIGRATION_MESSAGE, code: DATASET_MIGRATION_REQUIRED }, { status: 410 });
+    await mkdir(uploadDir, { recursive: true });
 
     const savedFiles: string[] = [];
 
-    const groups = planDatasetUploads(files.map((entry, i) =>
-      preserveRelativePaths && relativePaths[i] ? relativePaths[i] : (entry as File).name), randomUUID);
-    for (const group of groups) for (const i of group.indexes) {
-      const file = files[i] as File;
-      const bytes = await file.arrayBuffer();
-      const buffer = Buffer.from(bytes);
+    const groups = planDatasetUploads(
+      files.map((entry, i) => (preserveRelativePaths && relativePaths[i] ? relativePaths[i] : (entry as File).name)),
+      randomUUID,
+    );
+    for (const group of groups) {
+      for (const i of group.indexes) {
+        const file = files[i] as File;
+        const bytes = await file.arrayBuffer();
+        const buffer = Buffer.from(bytes);
 
-      const requestedPath =
-        preserveRelativePaths && relativePaths[i]
-          ? cleanRelativeUploadPath(relativePaths[i], file.name)
-          : cleanUploadFileName(file.name);
-      const filePath = resolve(uploadDir, requestedPath);
-      const filePathRelative = assertedRelativeUploadPath(uploadDir, filePath);
-      if (!(await normalizeStoragePathSetting(filePath, datasetsRoot))) throw new InvalidUploadError('Upload path escapes datasets root');
-      await publishDatasetUpload(uploadDir, filePath, group.id, () => writeFile(filePath, buffer, { flag: 'wx' }));
-      savedFiles.push(filePathRelative);
+        const requestedPath =
+          preserveRelativePaths && relativePaths[i]
+            ? cleanRelativeUploadPath(relativePaths[i], file.name)
+            : cleanUploadFileName(file.name);
+        const filePath = resolve(uploadDir, requestedPath);
+        const filePathRelative = assertedRelativeUploadPath(uploadDir, filePath);
+        if (!(await normalizeStoragePathSetting(filePath, datasetsRoot))) {
+          throw new InvalidUploadError('Upload path escapes datasets root');
+        }
+        await mkdir(dirname(filePath), { recursive: true });
+        await publishDatasetUpload(uploadDir, filePath, group.id, () => writeFile(filePath, buffer, { flag: 'wx' }));
+        savedFiles.push(filePathRelative);
+      }
     }
 
     await writeDatasetImportMetadataBestEffort(uploadDir, sourceFolderPath);
+    invalidateDatasetListingForPath(uploadDir);
 
     return Response.json({
       message: 'Files uploaded successfully',
@@ -341,7 +371,6 @@ export async function POST(request: Request) {
   }
 }
 
-// Increase payload size limit (default is 4mb)
 export const config = {
   api: {
     bodyParser: false,

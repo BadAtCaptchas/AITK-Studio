@@ -98,53 +98,11 @@ class QwenImageModel(QwenImageVAEHolderMixin, BaseModel):
 
         self.print_and_status_update("Loading transformer")
 
-        if model_path.endswith(".safetensors"):
-            # load the safetensors file
-            transformer = QwenImageTransformer2DModel.from_single_file(
-                model_path,
-                config="Qwen/Qwen-Image",
-                subfolder="transformer",
-                torch_dtype=model_dtype,
-            )
-            transformer.to(model_dtype)
-
-        else:
-            transformer_path = model_path
-            transformer_subfolder = "transformer"
-            if os.path.exists(transformer_path):
-                transformer_subfolder = None
-                transformer_path = os.path.join(transformer_path, "transformer")
-                # check if the path is a full checkpoint.
-                te_folder_path = os.path.join(model_path, "text_encoder")
-                # if we have the te, this folder is a full checkpoint, use it as the base
-                if os.path.exists(te_folder_path):
-                    base_model_path = model_path
-
-            transformer = QwenImageTransformer2DModel.from_pretrained(
-                transformer_path, subfolder=transformer_subfolder, torch_dtype=dtype
-            )
-
-        if self.model_config.quantize:
-            self.print_and_status_update("Quantizing Transformer")
-            quantize_model(self, transformer)
-            flush()
-
-        if (
-            self.model_config.layer_offloading
-            and self.model_config.layer_offloading_transformer_percent > 0
-        ):
-            attach_layer_offloading(
-                self,
-                transformer,
-                self.device_torch,
-                offload_percent=self.model_config.layer_offloading_transformer_percent,
-                component="transformer",
-                block_paths=self.get_transformer_block_names(),
-            )
-
-        if self.model_config.low_vram:
-            self.print_and_status_update("Moving transformer to CPU")
-            transformer.to("cpu")
+        if not model_path.endswith(".safetensors") and os.path.exists(model_path):
+            # if we have the te subfolder, this folder is a full checkpoint, use it as the base
+            te_folder_path = os.path.join(model_path, "text_encoder")
+            if os.path.exists(te_folder_path):
+                base_model_path = model_path
 
         # load + quantize + offload + placement, all driven by model_config
         transformer = QwenImageTransformer2DModel.load(
@@ -161,18 +119,6 @@ class QwenImageModel(QwenImageVAEHolderMixin, BaseModel):
         self.processor = None
         if not self._qwen_image_keep_visual:
             text_encoder.model.visual = None
-
-        if (
-            self.model_config.layer_offloading
-            and self.model_config.layer_offloading_text_encoder_percent > 0
-        ):
-            attach_layer_offloading(
-                self,
-                text_encoder,
-                self.device_torch,
-                offload_percent=self.model_config.layer_offloading_text_encoder_percent,
-                component="text_encoder",
-            )
 
         text_encoder.aitk_post_load(**self.component_load_kwargs("te"))
 

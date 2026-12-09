@@ -172,3 +172,19 @@ test('caption aliases cannot bypass encrypted-dataset or layered-asset protectio
   await assert.rejects(writePlainDatasetCaption(datasets, path.join(layerAlias, 'layer.png'), 'caption'), /Layered documents/);
   assert.equal(fsSync.existsSync(path.join(layers, 'layer.txt')), false);
 });
+
+test('writePlainDatasetCaption switches cleanly between structured .json and plain .txt sidecars without stale sibling shadowing', async t => {
+  const { datasets, source } = await workspace(t);
+  const imgPath = path.join(source, 'sample.png');
+  await fs.writeFile(imgPath, 'image');
+
+  await writePlainDatasetCaption(datasets, imgPath, '{"general":"structured ideogram"}');
+  assert.equal(fsSync.existsSync(path.join(source, 'sample.json')), true);
+  assert.equal(fsSync.existsSync(path.join(source, 'sample.txt')), false);
+
+  await writePlainDatasetCaption(datasets, imgPath, 'plain prose caption');
+  assert.equal(fsSync.existsSync(path.join(source, 'sample.txt')), true);
+  assert.equal(fsSync.existsSync(path.join(source, 'sample.json')), false);
+  assert.equal(await fs.readFile(path.join(source, 'sample.txt'), 'utf8'), 'plain prose caption');
+});
+

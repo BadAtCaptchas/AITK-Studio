@@ -1,8 +1,6 @@
-import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
+import { commandError, parseJobStartCommand, readJsonCommand, withCommandBoundary } from '@/server/commandInput';
 import { JobStartError } from '@/server/jobStart';
 import { restartTrainingJobFromScratch, TrainingJobRestartError } from '@/server/trainingJobRestart';
-import type { JobStartRequest } from '@/types';
 import { isRequestAuthenticated } from '@/utils/authSession';
 
 async function ensureApiAccess(request: Request): Promise<Response | null> {
@@ -22,6 +20,10 @@ function handleRestartError(error: unknown) {
   if (error instanceof JobStartError || error instanceof TrainingJobRestartError) {
     return Response.json(error.payload, { status: error.status });
   }
+  const invalid = commandError(error);
+  if (invalid) {
+    return Response.json({ error: invalid.error, code: invalid.code }, { status: invalid.status });
+  }
   throw error;
 }
 
@@ -31,22 +33,11 @@ async function postCommand(request: Request, { params }: { params: Promise<{ job
     return accessResponse;
   }
 
-  let body: JobStartRequest = {};
-  try {
-    body = assertGlobalPayload(await readJsonCommand(request));
-  } catch {
-    body = {};
-  }
-
   const { jobID } = await params;
 
   try {
-    return Response.json(
-      await restartTrainingJobFromScratch(jobID, {
-        encryptedDatasetKeys: body.encryptedDatasetKeys,
-        durableEncryptedDatasetKeys: body.durableEncryptedDatasetKeys === true,
-      }),
-    );
+    parseJobStartCommand(await readJsonCommand(request, { allowEmpty: true }));
+    return Response.json(await restartTrainingJobFromScratch(jobID));
   } catch (error) {
     return handleRestartError(error);
   }

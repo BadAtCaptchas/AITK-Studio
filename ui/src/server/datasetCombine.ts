@@ -1,75 +1,37 @@
 import crypto from 'crypto';
-import { DATASET_MIGRATION_MESSAGE, DATASET_MIGRATION_REQUIRED } from './datasetDecryption';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
-import { copyLayeredImage, listLayeredImages } from './layeredImages';
 import type { LayeredImageManifest } from '../domain/layeredImages';
-import type {
-  DatasetSummary,
-  EncryptedDatasetCatalog,
-  EncryptedDatasetItem,
-  EncryptedDatasetManifest,
-} from '../types';
+import type { DatasetSummary } from '../types';
+import { DATASET_CAPTION_SIDECAR_EXTENSIONS, findExistingCaptionSidecarAsync } from './captionFiles';
+import { DATASET_MEDIA_EXTENSIONS } from './datasetImages';
+import { invalidateDatasetListingForPath } from './datasetListing';
+import { isDatasetRootCaptionEntry } from './datasetRootCaption';
+import { copyLayeredImage, listLayeredImages } from './layeredImages';
+import { pendingLayeredImagePathsAsync } from './layeredPublication';
 import {
   cleanDatasetName,
-  encryptedManifestPath,
-  isEncryptedDatasetFolder,
-  readEncryptedManifest,
+  computeDatasetContentDigest,
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
   resolveDatasetFolder,
-  resolveEncryptedObjectPath,
-  validateEncryptedCatalogKey,
-  validateEncryptedManifest,
-} from './encryptedDatasets';
+  summarizePlainDatasetCaptions,
+} from './plainDatasets';
+import { publishDatasetDirectory } from './publishDatasetDirectory';
 
-const AES_GCM_AUTH_TAG_BYTES = 16;
-const AES_GCM_NONCE_BYTES = 12;
-const CATALOG_AAD = 'aitk-encrypted-catalog:v1';
-
-const MEDIA_EXTENSIONS = new Set([
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.webp',
-  '.jxl',
-  '.gif',
-  '.bmp',
-  '.mp4',
-  '.avi',
-  '.mov',
-  '.mkv',
-  '.wmv',
-  '.m4v',
-  '.flv',
-  '.webm',
-  '.mp3',
-  '.wav',
-  '.flac',
-  '.ogg',
-  '.m4a',
-  '.aac',
-]);
-
+const MEDIA_EXTENSIONS = new Set<string>(DATASET_MEDIA_EXTENSIONS);
+const VALID_SIDECAR_EXTENSIONS = new Set<string>(DATASET_CAPTION_SIDECAR_EXTENSIONS);
 const SKIPPED_DIR_NAMES = new Set(['_controls', '_latent_cache', '_clip_vision_cache', '_t_e_cache']);
-
-type EncryptedPayload = {
-  nonce: string;
-  data: string;
-};
-
-export type DatasetCombineKey = {
-  datasetName?: string;
-  datasetPath?: string;
-  keyB64: string;
-};
 
 export type DatasetCombineRequest = {
   sourceDatasets: string[];
   outputName: string;
-  outputEncrypted?: boolean;
-  encryptedDatasetKeys?: DatasetCombineKey[];
-  outputEncryptedManifest?: EncryptedDatasetManifest;
-  outputKeyB64?: string;
+  outputEncrypted?: unknown;
+  encryptedDatasetKeys?: unknown;
+  outputEncryptedManifest?: unknown;
+  outputKeyB64?: unknown;
 };
 
 export type DatasetCombineResult = {
@@ -78,14 +40,6 @@ export type DatasetCombineResult = {
   itemCount: number;
   renamed: boolean;
 };
-
-export function datasetCombineRequestHasKeyMaterial(request: Partial<DatasetCombineRequest> | null | undefined) {
-  return (
-    (Array.isArray(request?.encryptedDatasetKeys) &&
-      request.encryptedDatasetKeys.some(key => typeof key?.keyB64 === 'string' && key.keyB64.length > 0)) ||
-    (typeof request?.outputKeyB64 === 'string' && request.outputKeyB64.length > 0)
-  );
-}
 
 type SourceContext = { name: string; folder: string };
 
@@ -98,35 +52,33 @@ type PlainMediaSource = {
   layered?: LayeredImageManifest;
 };
 
-type MediaSource = PlainMediaSource;
-
 type AllocatedName = {
   mediaName: string;
   captionName: string;
 };
 
-class DatasetCombineError extends Error {
+export class DatasetCombineError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status = 400) {
+  constructor(message: string, status = 400, code?: string) {
     super(message);
     this.name = 'DatasetCombineError';
     this.status = status;
+    if (code) this.code = code;
   }
 }
 
-export { DatasetCombineError };
-
-function isPathInside(parent: string, child: string) {
+function isPathInside(parent: string, child: string): boolean {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
   return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-function randomId(bytes = 16) {
+function randomId(bytes = 16): string {
   return crypto.randomBytes(bytes).toString('base64url');
 }
 
-function sanitizeFileName(fileName: string, fallbackExt = '.bin') {
+function sanitizeFileName(fileName: string, fallbackExt = '.bin'): string {
   const parsed = path.parse(path.basename(fileName || ''));
   const ext = parsed.ext && /^\.[a-zA-Z0-9_-]+$/.test(parsed.ext) ? parsed.ext.toLowerCase() : fallbackExt;
   const stem = (parsed.name || 'item')
@@ -137,14 +89,21 @@ function sanitizeFileName(fileName: string, fallbackExt = '.bin') {
   return `${stem || 'item'}${ext}`;
 }
 
+function normalizeCaptionSidecarExt(captionPath?: string): string {
+  if (!captionPath) return '.txt';
+  const ext = path.extname(captionPath).toLowerCase();
+  return VALID_SIDECAR_EXTENSIONS.has(ext) ? ext : '.txt';
+}
+
 class UniqueNameAllocator {
   private usedStems = new Set<string>();
 
-  allocate(fileName: string, fallbackExt = '.bin'): AllocatedName {
+  allocate(fileName: string, fallbackExt = '.bin', captionExt = '.txt'): AllocatedName {
     const safeName = sanitizeFileName(fileName, fallbackExt);
     const parsed = path.parse(safeName);
     const baseStem = parsed.name || 'item';
     const ext = parsed.ext || fallbackExt;
+    const normalizedCaptionExt = VALID_SIDECAR_EXTENSIONS.has(captionExt) ? captionExt : '.txt';
     let candidateStem = baseStem;
     let suffix = 2;
 
@@ -156,12 +115,12 @@ class UniqueNameAllocator {
     this.usedStems.add(candidateStem.toLowerCase());
     return {
       mediaName: `${candidateStem}${ext}`,
-      captionName: `${candidateStem}.txt`,
+      captionName: `${candidateStem}${normalizedCaptionExt}`,
     };
   }
 }
 
-function normalizeSourceNames(sourceDatasets: unknown) {
+function normalizeSourceNames(sourceDatasets: unknown): string[] {
   if (!Array.isArray(sourceDatasets)) {
     throw new DatasetCombineError('sourceDatasets must be an array');
   }
@@ -176,12 +135,36 @@ function normalizeSourceNames(sourceDatasets: unknown) {
   return unique;
 }
 
+export function datasetCombineRequestHasObsoleteEncryption(request: unknown): boolean {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
+  const candidate = request as DatasetCombineRequest;
+  return Boolean(
+    candidate.outputEncrypted ||
+      candidate.outputEncryptedManifest ||
+      candidate.outputKeyB64 ||
+      (Array.isArray(candidate.encryptedDatasetKeys) && candidate.encryptedDatasetKeys.length > 0),
+  );
+}
+
 async function resolveSources(datasetsRoot: string, sourceNames: string[]): Promise<SourceContext[]> {
   const sources: SourceContext[] = [];
   for (const name of sourceNames) {
-    const folder = resolveDatasetFolder(datasetsRoot, name);
-    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new DatasetCombineError(`Dataset not found: ${name}`, 404);
-    if (isEncryptedDatasetFolder(folder)) throw new DatasetCombineError(DATASET_MIGRATION_REQUIRED, 410);
+    let folder: string;
+    try {
+      folder = resolveDatasetFolder(datasetsRoot, name);
+    } catch {
+      throw new DatasetCombineError(`Invalid dataset name: ${name}`, 400);
+    }
+    if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
+      throw new DatasetCombineError(`Dataset not found: ${name}`, 404);
+    }
+    if (isObsoleteEncryptedDatasetFolder(folder)) {
+      throw new DatasetCombineError(
+        `${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`,
+        410,
+        ENCRYPTED_DATASETS_REMOVED_CODE,
+      );
+    }
     sources.push({ name, folder });
   }
   return sources;
@@ -189,58 +172,71 @@ async function resolveSources(datasetsRoot: string, sourceNames: string[]): Prom
 
 async function listPlainMediaSources(datasetFolder: string): Promise<PlainMediaSource[]> {
   const root = path.resolve(datasetFolder);
+  const pendingBefore = await pendingLayeredImagePathsAsync(root);
   const results: PlainMediaSource[] = [];
   const groups = new Map((await listLayeredImages(root)).map(group => [path.resolve(root, group.composite), group]));
 
-  async function walk(current: string) {
+  async function walk(current: string): Promise<void> {
     const entries = await fsp.readdir(current, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
-      const absolutePath = path.join(current, entry.name);
+      const absolutePath = path.resolve(current, entry.name);
       if (entry.isDirectory()) {
         if (SKIPPED_DIR_NAMES.has(entry.name)) continue;
         await walk(absolutePath);
         continue;
       }
       if (!entry.isFile()) continue;
+      if (pendingBefore.has(absolutePath)) continue;
       const ext = path.extname(entry.name).toLowerCase();
       if (!MEDIA_EXTENSIONS.has(ext)) continue;
 
-      const parsed = path.parse(absolutePath);
-      const captionPath = path.join(parsed.dir, `${parsed.name}.txt`);
+      const existingSidecar = await findExistingCaptionSidecarAsync(absolutePath);
+      const captionPath =
+        existingSidecar &&
+        isPathInside(root, existingSidecar) &&
+        !isDatasetRootCaptionEntry(root, path.dirname(existingSidecar), path.basename(existingSidecar))
+          ? existingSidecar
+          : undefined;
+
       results.push({
         type: 'plain',
         mediaPath: absolutePath,
         mediaName: entry.name,
         datasetFolder: root,
         layered: groups.get(absolutePath),
-        captionPath:
-          isPathInside(root, captionPath) && fs.existsSync(captionPath) && fs.statSync(captionPath).isFile()
-            ? captionPath
-            : undefined,
+        captionPath,
       });
     }
   }
 
   await walk(root);
-  return results;
+  const pendingAfter = await pendingLayeredImagePathsAsync(root);
+  return pendingAfter.size > 0 ? results.filter(item => !pendingAfter.has(item.mediaPath)) : results;
 }
 
-async function collectMediaSources(sources: SourceContext[]): Promise<MediaSource[]> {
-  const items: MediaSource[] = [];
-  for (const source of sources) items.push(...await listPlainMediaSources(source.folder));
+async function collectMediaSources(sources: SourceContext[]): Promise<PlainMediaSource[]> {
+  const items: PlainMediaSource[] = [];
+  for (const source of sources) {
+    items.push(...(await listPlainMediaSources(source.folder)));
+  }
   return items;
 }
 
-async function writePlainOutput(outputFolder: string, mediaSources: MediaSource[]) {
+async function writePlainOutput(outputFolder: string, mediaSources: PlainMediaSource[]): Promise<number> {
   const allocator = new UniqueNameAllocator();
   let itemCount = 0;
 
   for (const source of mediaSources) {
-    const names = allocator.allocate(source.mediaName, path.extname(source.mediaName).toLowerCase() || '.bin');
-    if (source.type === 'plain' && source.layered) {
+    const captionExt = normalizeCaptionSidecarExt(source.captionPath);
+    const names = allocator.allocate(
+      source.mediaName,
+      path.extname(source.mediaName).toLowerCase() || '.bin',
+      captionExt,
+    );
+    if (source.layered) {
       await copyLayeredImage(source.datasetFolder, source.layered, outputFolder, names.mediaName);
       itemCount += 1;
       continue;
@@ -277,8 +273,18 @@ function nextDatasetPath(datasetsRoot: string, requestedName: string) {
   return { requestedName: outputName, finalName: candidateName, finalPath: candidatePath };
 }
 
-export async function combineDatasets(datasetsRoot: string, request: DatasetCombineRequest): Promise<DatasetCombineResult> {
-  if (request.outputEncrypted || request.outputEncryptedManifest || request.outputKeyB64 || request.sourceDatasets.some(name => isEncryptedDatasetFolder(resolveDatasetFolder(datasetsRoot, name)))) throw new DatasetCombineError(DATASET_MIGRATION_REQUIRED + ': ' + DATASET_MIGRATION_MESSAGE, 410);
+export async function combineDatasets(
+  datasetsRoot: string,
+  request: DatasetCombineRequest,
+): Promise<DatasetCombineResult> {
+  if (datasetCombineRequestHasObsoleteEncryption(request)) {
+    throw new DatasetCombineError(
+      `${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`,
+      410,
+      ENCRYPTED_DATASETS_REMOVED_CODE,
+    );
+  }
+
   const root = path.resolve(datasetsRoot);
   await fsp.mkdir(root, { recursive: true });
 
@@ -294,19 +300,23 @@ export async function combineDatasets(datasetsRoot: string, request: DatasetComb
 
   try {
     await fsp.mkdir(tempPath, { recursive: false });
-    let itemCount = 0;
-    itemCount = await writePlainOutput(tempPath, mediaSources);
+    const itemCount = await writePlainOutput(tempPath, mediaSources);
 
     if (fs.existsSync(finalPath)) {
       throw new DatasetCombineError('Output dataset already exists', 409);
     }
-    await fsp.rename(tempPath, finalPath);
+    await publishDatasetDirectory(tempPath, finalPath);
+    invalidateDatasetListingForPath(finalPath);
+    const captionSummary = summarizePlainDatasetCaptions(finalPath);
 
     return {
       dataset: {
         name: finalName,
-        encrypted: false,
         itemCount,
+        captionedItemCount: captionSummary.captionedItemCount,
+        missingCaptionCount: captionSummary.missingCaptionCount,
+        detectedCaptionExt: captionSummary.detectedCaptionExt,
+        contentDigest: computeDatasetContentDigest(finalPath),
         source: 'local',
         worker_id: 'local',
         worker_name: 'Local',
@@ -319,17 +329,10 @@ export async function combineDatasets(datasetsRoot: string, request: DatasetComb
     };
   } catch (error) {
     await fsp.rm(tempPath, { recursive: true, force: true }).catch(() => undefined);
-    if (error instanceof DatasetCombineError) throw error;
     throw error;
   }
 }
 
 export function isDatasetCombineError(error: unknown): error is DatasetCombineError {
   return error instanceof DatasetCombineError;
-}
-
-export function hasPlaintextEncryptedOutputFiles(datasetFolder: string) {
-  if (!fs.existsSync(encryptedManifestPath(datasetFolder))) return false;
-  const entries = fs.readdirSync(datasetFolder).filter(entry => !entry.startsWith('.'));
-  return entries.some(entry => entry !== 'objects');
 }

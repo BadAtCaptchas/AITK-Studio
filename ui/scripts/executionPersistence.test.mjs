@@ -28,11 +28,22 @@ test('real SQLite adapter fences concurrent starts and stale exits and persists 
     await finishObservedJobProcess(owner, 'completed', 'fixture exited');
     const completed = await db.jobs.findById(job.id);
     assert.equal(completed.status, 'completed');
+    const stoppedJob = await db.jobs.create({
+      name: 'stopped over return-to-queue',
+      gpu_ids: '0',
+      job_config: '{}',
+      status: 'queued',
+    });
+    const stoppedOwner = await claimJobAttempt(stoppedJob);
+    await db.jobs.update(stoppedJob.id, { stop: true, return_to_queue: true, status: 'stopping' });
+    await finishObservedJobProcess(stoppedOwner, 'error', 'stopped');
+    const resolvedStopped = await db.jobs.findById(stoppedJob.id);
+    assert.equal(resolvedStopped.status, 'stopped');
+    assert.equal(resolvedStopped.return_to_queue, false);
+
     const operation = await enqueueOperation({
       kind: 'remote-start',
       jobID: job.id,
-      durableKeys: false,
-      needsEphemeralKeys: false,
       configHash: 'fixture',
     });
     await disconnectDb();

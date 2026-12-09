@@ -42,7 +42,7 @@ function getPrefetchTimeoutMs() {
   return parsePositiveInteger(process.env.AITK_MODEL_PREFETCH_TIMEOUT_MS, DEFAULT_PREFETCH_TIMEOUT_MS);
 }
 
-async function runModelPrefetchScript(inputPath: string): Promise<HfModelPrefetchResult> {
+async function runModelPrefetchScript(inputPath: string, outputJsonPath: string): Promise<HfModelPrefetchResult> {
   const pythonPath = getToolkitPythonPath();
   const scriptPath = path.join(TOOLKIT_ROOT, 'scripts', 'prefetch_hf_models.py');
   const token = await getHFToken();
@@ -55,15 +55,19 @@ async function runModelPrefetchScript(inputPath: string): Promise<HfModelPrefetc
 
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
-      const subprocess = spawn(pythonPath, ['-u', scriptPath, '--input', inputPath], {
-        cwd: TOOLKIT_ROOT,
-        env: {
-          ...preparedHfEnv.env,
-          HF_HUB_ENABLE_HF_TRANSFER: process.platform === 'win32' ? '0' : '1',
-          ...telemetryChildProcessEnv(telemetryEnabled),
+      const subprocess = spawn(
+        pythonPath,
+        ['-u', scriptPath, '--input', inputPath, '--output-json', outputJsonPath],
+        {
+          cwd: TOOLKIT_ROOT,
+          env: {
+            ...preparedHfEnv.env,
+            HF_HUB_ENABLE_HF_TRANSFER: process.platform === 'win32' ? '0' : '1',
+            ...telemetryChildProcessEnv(telemetryEnabled),
+          },
+          windowsHide: true,
         },
-        windowsHide: true,
-      });
+      );
 
       let stdoutText = '';
       let stderrText = '';
@@ -114,6 +118,10 @@ async function runModelPrefetchScript(inputPath: string): Promise<HfModelPrefetc
       });
     });
 
+    const outputJson = await fs.readFile(outputJsonPath, 'utf8').catch(() => '');
+    if (outputJson.trim()) {
+      return JSON.parse(outputJson) as HfModelPrefetchResult;
+    }
     const jsonLine = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
     if (!jsonLine) {
       throw new Error('Model prefetch did not return a result.');
@@ -163,6 +171,7 @@ export async function prefetchModelReferences(references: ModelReference[]): Pro
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'aitk-model-prefetch-'));
   const inputPath = path.join(tempDir, 'references.json');
+  const outputJsonPath = path.join(tempDir, 'output.json');
   try {
     await fs.writeFile(
       inputPath,
@@ -171,7 +180,7 @@ export async function prefetchModelReferences(references: ModelReference[]): Pro
       }),
       'utf8',
     );
-    const result = await runModelPrefetchScript(inputPath);
+    const result = await runModelPrefetchScript(inputPath, outputJsonPath);
     return {
       handledValues: Array.isArray(result.handledValues) ? result.handledValues.map(normalizeModelReferenceValue) : [],
       downloads: Array.isArray(result.downloads) ? result.downloads : [],

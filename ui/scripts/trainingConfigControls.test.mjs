@@ -73,11 +73,14 @@ test('saved-job start and resume reject removed automatic settings before launch
       db: { jobs: { findById: async () => ({ status, worker_id: 'local', job_config: JSON.stringify(config) }) } },
       isLocalWorker: () => true,
       assertPythonRuntimeReady: async () => {},
+      hasObsoleteEncryptedDatasetsInJobConfig: async () => false,
+      ENCRYPTED_DATASETS_REMOVED_CODE: 'ENCRYPTED_DATASETS_REMOVED',
+      ENCRYPTED_DATASETS_REMOVED_MESSAGE: 'Encrypted datasets have been removed.',
       configContractErrors,
       failStart: (payload, code) => { throw Object.assign(new Error(payload.error), { payload, status: code }); },
       process,
     });
-    await assert.rejects(prepareJobStart('saved-job', undefined, false, { allowQueued: true }), error => {
+    await assert.rejects(prepareJobStart('saved-job', { allowQueued: true }), error => {
       assert.equal(error.status, 400);
       assert.equal(error.payload.code, 'INVALID_CONFIG');
       assert.match(error.message, /no longer supported/);

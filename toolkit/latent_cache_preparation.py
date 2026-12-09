@@ -14,7 +14,7 @@ MAX_STAGED_PIXELS = 4 * 1024 * 1024
 
 def can_stage_latent_image(item):
     return not any(getattr(item, flag, False) for flag in (
-        'is_video', 'is_audio_model', 'is_layered', 'is_encrypted',
+        'is_video', 'is_audio_model', 'is_layered',
         'has_control_image', 'has_inpaint_image', 'has_clip_image',
         'has_mask_image', 'has_unconditional', 'is_text_embedding_cached',
         'dopsd_self_ref', 'control_path', 'control_video_paths',

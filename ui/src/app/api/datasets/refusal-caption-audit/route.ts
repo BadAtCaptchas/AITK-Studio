@@ -3,7 +3,12 @@ import { readJsonCommand } from '@/server/commandInput';
 import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import fs from 'fs';
 import { auditDatasetRefusalCaptions } from '@/server/datasetRefusalCaptionAudit';
-import { isEncryptedDatasetFolder, resolveDatasetFolder } from '@/server/encryptedDatasets';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveDatasetFolder,
+} from '@/server/plainDatasets';
 import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
 import { makeSignedRemoteDatasetAssetRef } from '@/server/remoteDatasetAssetAccess';
 import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
@@ -76,15 +81,11 @@ async function postCommand(request: Request) {
     if (!fs.existsSync(datasetFolder)) {
       return Response.json({ error: `Folder '${datasetName}' not found` }, { status: 404 });
     }
-    if (isEncryptedDatasetFolder(datasetFolder)) {
-      return Response.json({
-        datasetFingerprint: '',
-        scanned: 0,
-        refusalCount: 0,
-        refusals: {},
-        cached: false,
-        encrypted: true,
-      });
+    if (isObsoleteEncryptedDatasetFolder(datasetFolder)) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
     }
 
     return Response.json(await auditDatasetRefusalCaptions(datasetFolder));

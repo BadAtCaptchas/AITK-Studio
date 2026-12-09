@@ -2,22 +2,19 @@
 import classNames from 'classnames';
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { PlainThumb } from './StudioMedia';
 import type { DatasetStudioItem } from './types';
-import { EncryptedThumb, PlainThumb } from './StudioMedia';
 import { itemKey, itemName } from './utils';
+
 export function AdvancedFilmstrip({
   items,
   selectedIndex,
-  datasetName,
-  workerID,
-  encryptedKey,
   onSelectIndex,
 }: {
   items: DatasetStudioItem[];
   selectedIndex: number;
-  datasetName: string;
-  workerID: string;
-  encryptedKey: CryptoKey | null | undefined;
+  datasetName?: string;
+  workerID?: string;
   onSelectIndex: (index: number) => void;
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -58,16 +55,7 @@ export function AdvancedFilmstrip({
               aria-label={`Select ${name}`}
               aria-current={selected ? 'true' : undefined}
             >
-              {item.kind === 'plain' ? (
-                <PlainThumb path={item.path} mediaUrl={item.mediaUrl} alt={name} />
-              ) : (
-                <EncryptedThumb
-                  datasetName={datasetName}
-                  workerID={workerID}
-                  cryptoKey={encryptedKey}
-                  item={item.item}
-                />
-              )}
+              <PlainThumb path={item.path} mediaUrl={item.mediaUrl} alt={name} />
               {selected ? (
                 <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-brand-500 text-[var(--brand-ink)] shadow-md shadow-black/50">
                   <Check className="h-3.5 w-3.5" />

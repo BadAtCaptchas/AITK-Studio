@@ -19,7 +19,12 @@ function route(overrides = {}) {
     fs, zlib, util,
     '@/server/commandInput': { readJsonCommand: request => request.json(), withCommandBoundary: value => value },
     '@/utils/obsoleteWorkspaceGuard': { assertGlobalPayload: value => value },
-    '@/server/encryptedDatasets': { isEncryptedDatasetFolder: () => false, resolveDatasetFolder: path.join },
+    '@/server/plainDatasets': {
+      ENCRYPTED_DATASETS_REMOVED_CODE: 'ENCRYPTED_DATASETS_REMOVED',
+      ENCRYPTED_DATASETS_REMOVED_MESSAGE: 'Encrypted datasets have been removed.',
+      isObsoleteEncryptedDatasetFolder: () => false,
+      resolveDatasetFolder: path.join,
+    },
     '@/server/remoteClient': { isLocalWorker: value => value === 'local' },
     '@/server/remoteDatasetAssetAccess': { makeSignedRemoteDatasetAssetRef: (worker, type, filename) => `signed:${worker}:${type}:${filename}` },
     '@/server/datasetListing': { listDatasetImages: () => assert.fail('Unexpected plain listing') },
@@ -62,19 +67,28 @@ test('invalid pagination rejects before worker or filesystem work', async () => 
   }
 });
 
-test('encrypted manifests bypass cached plain listings after canonical scope validation', async t => {
+test('obsolete encrypted manifests reject with 410 after canonical scope validation', async t => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'aitk-listing-route-'));
   const folder = path.join(root, 'images');
   await fsp.mkdir(folder);
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   let canonicalChecked = false;
-  const manifest = { encrypted: 'opaque fixture' };
   const post = route({
-    '@/server/encryptedDatasets': { resolveDatasetFolder: path.join, isEncryptedDatasetFolder: () => { assert.equal(canonicalChecked, true); return true; }, readEncryptedManifest: async () => manifest },
+    '@/server/plainDatasets': {
+      ENCRYPTED_DATASETS_REMOVED_CODE: 'ENCRYPTED_DATASETS_REMOVED',
+      ENCRYPTED_DATASETS_REMOVED_MESSAGE: 'Encrypted datasets have been removed.',
+      resolveDatasetFolder: path.join,
+      isObsoleteEncryptedDatasetFolder: () => {
+        assert.equal(canonicalChecked, true);
+        return true;
+      },
+    },
     '@/server/remoteCaptionSecurity': { resolveDatasetDirectoryInsideRoot: async (requested, scope) => { assert.equal(requested, folder); assert.equal(scope, root); canonicalChecked = true; return folder; } },
     '@/server/datasetScope': { DatasetScopeError: class extends Error {}, resolveDatasetScope: async () => ({ datasetsRoot: root }) },
   });
-  assert.deepEqual(await (await post({ datasetName: 'images', limit: 10 })).json(), { encrypted: true, manifest, images: [] });
+  const response = await post({ datasetName: 'images', limit: 10 });
+  assert.equal(response.status, 410);
+  assert.equal((await response.json()).code, 'ENCRYPTED_DATASETS_REMOVED');
 });
 
 
@@ -112,7 +126,7 @@ test('canonical listing reads retain configured operational paths for caption an
     path,
     '@/server/commandInput': { readJsonCommand: request => request.json(), withCommandBoundary: value => value },
     '@/utils/obsoleteWorkspaceGuard': { assertGlobalPayload: value => value },
-    '@/server/encryptedDatasets': require('../dist/src/server/encryptedDatasets.js'),
+    '@/server/plainDatasets': require('../dist/src/server/plainDatasets.js'),
     '@/server/remoteClient': {},
     '@/server/captionFiles': require('../dist/src/server/captionFiles.js'),
     '@/utils/remoteDatasetRefs': require('../dist/src/utils/remoteDatasetRefs.js'),

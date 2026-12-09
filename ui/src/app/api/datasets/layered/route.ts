@@ -1,7 +1,12 @@
 import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import fsp from 'fs/promises';
 import { resolveDatasetScope } from '@/server/datasetScope';
-import { resolveDatasetFolder, isEncryptedDatasetFolder } from '@/server/encryptedDatasets';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveDatasetFolder,
+} from '@/server/plainDatasets';
 import { resolveDatasetDirectoryInsideRoot } from '@/server/remoteCaptionSecurity';
 import {
   listLayeredImages,
@@ -55,8 +60,8 @@ async function postCommand(request: Request) {
       resolveDatasetFolder(datasetsRoot, body.datasetName),
       datasetsRoot,
     );
-    if (isEncryptedDatasetFolder(root))
-      throw new LayeredImageError('Layered groups are not supported in encrypted datasets', 403);
+    if (isObsoleteEncryptedDatasetFolder(root))
+      throw new LayeredImageError(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`, 410);
     if (body.action === 'save') {
       if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(body.id))
         throw new LayeredImageError('Invalid document ID');

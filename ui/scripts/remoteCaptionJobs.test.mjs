@@ -53,8 +53,6 @@ test('stores remote caption state in job config', () => {
     job,
     worker: { id: 'worker-1', name: 'DGX' },
     originalDatasetPath: '/datasets/cats',
-    encrypted: false,
-    durableEncryptedKeys: false,
     captionExtension: 'txt',
     recaption: true,
   });

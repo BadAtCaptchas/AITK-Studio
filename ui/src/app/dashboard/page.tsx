@@ -133,7 +133,12 @@ function RunOutput({ job, expanded = true }: { job: Job; expanded?: boolean }) {
 }
 
 function RunMonitor({ id, workerName }: { id: string; workerName: (id: string) => string }) {
-  const { job, status, refreshJob } = useJob(id, 5000);
+  const [reloadInterval, setReloadInterval] = useState<number | null>(5000);
+  const { job, status, refreshJob } = useJob(id, reloadInterval);
+  const nextReloadInterval = !job || isActiveJobStatus(job.status) ? 5000 : null;
+  if (reloadInterval !== nextReloadInterval) {
+    setReloadInterval(nextReloadInterval);
+  }
   const [tab, setTab] = useState<MonitorTab>('Metrics');
   if (!job)
     return (
@@ -251,7 +256,7 @@ function RunMonitor({ id, workerName }: { id: string; workerName: (id: string) =
             <p className="mt-5 break-words border-t border-gray-800 pt-3 text-xs text-gray-400">{job.info}</p>
           )}
           <div className="mt-5 border-t border-gray-800 pt-3">
-            <JobActionBar job={job} onRefresh={refreshJob} hideView />
+            <JobActionBar key={job.id} job={job} onRefresh={refreshJob} hideView />
           </div>
           <Link href={`/jobs/${job.id}?tab=metrics`} className="mt-4 block text-xs text-brand-400">
             Full monitoring and chart settings →

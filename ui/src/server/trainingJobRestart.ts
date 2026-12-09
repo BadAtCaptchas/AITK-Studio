@@ -1,30 +1,27 @@
-import { jobStorageKey } from '../utils/jobIdentity';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
+import type { Job } from '../types';
+import { jobStorageKey } from '../utils/jobIdentity';
 import { db, type JobUpdateInput } from './db';
 import { claimJobMaintenance } from './jobAttempts';
-import { isPathWithinRoot } from './pathContainment';
-import { getTrainingFolder } from './settings';
-import { getJobTrainingRoot } from './trainingPaths';
-import { getRemoteWorker, isLocalWorker, remoteJson, syncRemoteJob } from './remoteClient';
 import {
   assertPreparedJobCanStart,
+  isValidJobId,
   JobStartError,
   prepareJobStart,
-  isValidJobId,
   startPreparedJob,
   type PreparedJobStart,
 } from './jobStart';
-import type { EncryptedDatasetStartKey, Job } from '../types';
+import { isPathWithinRoot } from './pathContainment';
+import { getRemoteWorker, isLocalWorker, remoteJson, syncRemoteJob } from './remoteClient';
+import { getTrainingFolder } from './settings';
+import { getJobTrainingRoot } from './trainingPaths';
 
 const RESTARTABLE_TRAINING_STATUSES = new Set(['queued', 'stopped', 'error', 'completed']);
 const RESTART_QUEUE_INFO = 'Restarted from scratch and queued';
 
-export type TrainingJobRestartOptions = {
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[];
-  durableEncryptedDatasetKeys?: boolean;
-};
+export type TrainingJobRestartOptions = Record<string, never>;
 
 export type TrainingJobRestartDeps = {
   findJobById: (jobID: string) => Promise<Job | null>;
@@ -32,6 +29,7 @@ export type TrainingJobRestartDeps = {
   claimMaintenance: typeof claimJobMaintenance;
   updateOwnedJob: typeof db.jobs.updateIf;
   getTrainingFolder: () => Promise<string>;
+  getJobTrainingRoot?: (job: Job) => Promise<string>;
   pathExists: (targetPath: string) => boolean;
   rmPath: typeof fsp.rm;
   deleteMetricsForJob: (jobID: string) => Promise<void>;
@@ -77,6 +75,10 @@ export function resolveWithinRoot(root: string, target: unknown) {
 }
 
 async function ensureQueueRunning(gpuIds: string, workerId: string) {
+  if (typeof db.queues.upsert === 'function') {
+    await db.queues.upsert({ worker_id: workerId, gpu_ids: gpuIds, is_running: true });
+    return;
+  }
   const queue = await db.queues.findByGpuIds(gpuIds, workerId);
   if (queue) {
     await db.queues.update(queue.id, { is_running: true });
@@ -92,6 +94,7 @@ const defaultDeps: TrainingJobRestartDeps = {
   claimMaintenance: claimJobMaintenance,
   updateOwnedJob: (jobID, expected, data) => db.jobs.updateIf(jobID, expected, data),
   getTrainingFolder,
+  getJobTrainingRoot,
   pathExists: targetPath => fs.existsSync(targetPath),
   rmPath: (targetPath, options) => fsp.rm(targetPath, options),
   deleteMetricsForJob: jobID => db.metrics.deleteForJob(jobID),
@@ -115,7 +118,10 @@ function assertRestartableTrainingJob(job: Job) {
 }
 
 async function clearLocalTrainingState(job: Job, deps: TrainingJobRestartDeps) {
-  const trainingRoot = await deps.getTrainingFolder();
+  const useCustomTrainingFolder = deps.getTrainingFolder !== defaultDeps.getTrainingFolder && !deps.getJobTrainingRoot;
+  const trainingRoot = useCustomTrainingFolder
+    ? await deps.getTrainingFolder()
+    : await (deps.getJobTrainingRoot ?? getJobTrainingRoot)(job);
   const trainingFolder = resolveWithinRoot(trainingRoot, jobStorageKey(job));
   if (!trainingFolder) {
     failRestart('Invalid job path', 400);
@@ -123,7 +129,9 @@ async function clearLocalTrainingState(job: Job, deps: TrainingJobRestartDeps) {
 
   if (deps.pathExists(trainingFolder)) {
     const [canonicalRoot, canonicalFolder] = await Promise.all([fsp.realpath(trainingRoot), fsp.realpath(trainingFolder)]);
-    if (canonicalFolder === canonicalRoot || !isPathWithinRoot(canonicalRoot, canonicalFolder)) failRestart('Job folder escapes the training root', 400);
+    if (canonicalFolder === canonicalRoot || !isPathWithinRoot(canonicalRoot, canonicalFolder)) {
+      failRestart('Job folder escapes the training root', 400);
+    }
     await deps.rmPath(trainingFolder, { recursive: true, force: true });
   }
 
@@ -139,7 +147,7 @@ function resetJobPatch(): JobUpdateInput {
     return_to_queue: false,
     save_now: false,
     sample_now: false,
-    // Publish to cron only when startPreparedJob also prepares the queue/keys.
+    // Publish to cron only when startPreparedJob also prepares the queue.
     status: 'stopped',
     info: 'Restarting job from scratch...',
   };
@@ -160,19 +168,29 @@ async function restartRemoteExistingJob(prepared: PreparedJobStart, deps: Traini
       body: JSON.stringify({}),
     });
     await deps.ensureQueueRunning(job.gpu_ids, job.worker_id);
-    const released = await deps.updateOwnedJob(job.id, { attempt_id: owned.attempt_id ?? null, status: 'restarting' }, { status: job.status });
+    const released = await deps.updateOwnedJob(
+      job.id,
+      { attempt_id: owned.attempt_id ?? null, status: 'restarting' },
+      { status: job.status },
+    );
     return deps.syncRemoteJob(released || owned);
   } catch (error) {
     if (error instanceof JobStartError) throw error;
     const message = error instanceof Error ? error.message : 'Failed to restart remote job from scratch';
-    await deps.updateOwnedJob(job.id, { attempt_id: owned.attempt_id ?? null, status: 'restarting' }, { status: job.status, remote_error: message, remote_sync_at: new Date() }).catch(() => undefined);
+    await deps
+      .updateOwnedJob(
+        job.id,
+        { attempt_id: owned.attempt_id ?? null, status: 'restarting' },
+        { status: job.status, remote_error: message, remote_sync_at: new Date() },
+      )
+      .catch(() => undefined);
     throw new JobStartError({ error: message }, 502);
   }
 }
 
 export async function restartTrainingJobFromScratch(
   jobID: string,
-  options: TrainingJobRestartOptions = {},
+  _options: TrainingJobRestartOptions = {},
   deps: TrainingJobRestartDeps = defaultDeps,
 ) {
   if (!isValidJobId(jobID)) {
@@ -185,12 +203,7 @@ export async function restartTrainingJobFromScratch(
   }
   assertRestartableTrainingJob(job);
 
-  const prepared = await deps.prepareJobStart(
-    jobID,
-    options.encryptedDatasetKeys,
-    options.durableEncryptedDatasetKeys === true,
-    { allowQueued: true },
-  );
+  const prepared = await deps.prepareJobStart(jobID, { allowQueued: true });
   assertRestartableTrainingJob(prepared.job);
 
   if (!isLocalWorker(prepared.job.worker_id) && prepared.job.remote_job_id) {
@@ -204,11 +217,19 @@ export async function restartTrainingJobFromScratch(
   let resetJob: Job;
   try {
     await clearLocalTrainingState(owned, deps);
-    const reset = await deps.updateOwnedJob(jobID, { attempt_id: owned.attempt_id ?? null, status: 'restarting' }, resetJobPatch());
+    const reset = await deps.updateOwnedJob(
+      jobID,
+      { attempt_id: owned.attempt_id ?? null, status: 'restarting' },
+      resetJobPatch(),
+    );
     if (!reset) failRestart('Restart ownership changed', 409);
     resetJob = reset;
   } catch (error) {
-    await deps.updateOwnedJob(jobID, { attempt_id: owned.attempt_id ?? null, status: 'restarting' }, { status: 'error', info: 'Restart preparation failed. Review the error before retrying.' });
+    await deps.updateOwnedJob(
+      jobID,
+      { attempt_id: owned.attempt_id ?? null, status: 'restarting' },
+      { status: 'error', info: 'Restart preparation failed. Review the error before retrying.' },
+    );
     throw error;
   }
 

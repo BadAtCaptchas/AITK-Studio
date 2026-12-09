@@ -305,7 +305,13 @@ export default function JobActionBar({
   const waitForExport = async (mode: ExportMode, exportID: string) => {
     while (true) {
       await sleep(500);
+      if (!isMounted.current || activeExportID.current !== exportID) {
+        throw new DOMException('Export polling stopped after unmount', 'AbortError');
+      }
       const progress = await getTrainingJobExportProgress(job.id, exportID);
+      if (!isMounted.current || activeExportID.current !== exportID) {
+        throw new DOMException('Export polling stopped after unmount', 'AbortError');
+      }
       updateExportStatus(mode, progress);
       if (progress.status === 'completed') return progress;
       if (progress.status === 'canceled') return progress;
@@ -348,6 +354,7 @@ export default function JobActionBar({
         clearExportStatusSoon();
         return;
       }
+      if (!isMounted.current) return;
       if (!progress.zipPath || !progress.fileName) {
         throw new Error('Export completed without a downloadable file.');
       }
@@ -357,7 +364,10 @@ export default function JobActionBar({
       if (progress.warnings?.length) {
         reportWorkflowError(`Export completed with warnings:\n\n${progress.warnings.join('\n')}`);
       }
-    } catch {
+    } catch (error) {
+      if (!isMounted.current || (error instanceof DOMException && error.name === 'AbortError')) {
+        return;
+      }
       console.error('Error exporting job:');
       reportWorkflowError('Failed to export job. Please try again.');
       setExportStatus({ mode: exportMode, phase: 'failed', progress: null });
@@ -422,7 +432,7 @@ export default function JobActionBar({
       setRemoteStartStatus({ phase: 'starting', progress: null, error: null });
     }
     try {
-      await startJob(job.id, undefined, {
+      await startJob(job.id, {
         background: useRemoteStartProgress,
         onRemoteStartProgress: progress => {
           if (!isMounted.current) return;
@@ -465,8 +475,14 @@ export default function JobActionBar({
   };
   const handleSaveNextStep = async () => {
     try {
-      await saveJobNow(job.id);
-      onRefresh?.();
+      await runAction(
+        'save',
+        async () => {
+          await saveJobNow(job.id);
+          await onRefresh?.();
+        },
+        false,
+      );
     } catch (error) {
       console.error('Error requesting checkpoint save:');
       reportWorkflowError(getApiErrorMessage(error, 'Failed to request a checkpoint save.'));
@@ -474,8 +490,14 @@ export default function JobActionBar({
   };
   const handleSampleNextStep = async () => {
     try {
-      await sampleJobNow(job.id);
-      onRefresh?.();
+      await runAction(
+        'sample',
+        async () => {
+          await sampleJobNow(job.id);
+          await onRefresh?.();
+        },
+        false,
+      );
     } catch (error) {
       console.error('Error requesting sample:');
       reportWorkflowError(getApiErrorMessage(error, 'Failed to request a sample.'));

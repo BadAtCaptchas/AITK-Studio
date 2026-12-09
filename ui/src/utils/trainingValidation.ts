@@ -1,6 +1,5 @@
 import { configContractErrors } from '../domain/configContract';
 import type { JobConfig } from '../types';
-import { parseRemoteDatasetRef } from './remoteDatasetRefs';
 import { AUTHENLORA_BUILTIN_CODEC_BITS } from './authenloraCodecs';
 import { getValidationConfigErrors } from './validationConfig';
 
@@ -11,21 +10,20 @@ export type TrainingValidationContext = {
   isNonImageModel?: boolean;
   unselectedDatasetPath: string;
   gpuIDs: string | null;
-  datasetOptions: Array<{ value: string; name?: string; encrypted?: boolean }>;
-  isDatasetUnlocked?: (path: string, name?: string) => boolean;
+  deviceBackend?: 'cuda' | 'mps';
+  datasetOptions: Array<{ value: string; name?: string }>;
 };
 export function validateTrainingConfig(
   rawConfig: JobConfig,
   {
     workerID,
     gpuIDs,
-    datasetOptions,
+    deviceBackend,
     isNonImageModel = false,
     unselectedDatasetPath,
-    isDatasetUnlocked = () => false,
   }: TrainingValidationContext,
 ): ValidationMessage[] {
-  const messages: ValidationMessage[] = configContractErrors(rawConfig).map(message => ({ level: 'error', message, target: { step: 'raw', label: 'Configuration' } }));
+  const messages: ValidationMessage[] = configContractErrors(rawConfig, { deviceBackend }).map(message => ({ level: 'error', message, target: { step: 'raw', label: 'Configuration' } }));
   const name = rawConfig.config?.name?.trim() || '';
   const processConfig = rawConfig.config?.process?.[0];
   const trainConfig = processConfig?.train;
@@ -74,6 +72,30 @@ export function validateTrainingConfig(
       level: 'error',
       message: 'Select or enter a base model path.',
     });
+  }
+  if (processConfig.type === 'concept_slider') {
+    const slider = processConfig.slider;
+    if (!slider?.target_class?.trim()) {
+      messages.push({
+        target: { step: 'job-model', label: 'Target class' },
+        level: 'error',
+        message: 'Concept Slider requires a target class.',
+      });
+    }
+    if (!slider?.positive_prompt?.trim()) {
+      messages.push({
+        target: { step: 'job-model', label: 'Positive prompt' },
+        level: 'error',
+        message: 'Concept Slider requires a positive prompt.',
+      });
+    }
+    if (!slider?.negative_prompt?.trim()) {
+      messages.push({
+        target: { step: 'job-model', label: 'Negative prompt' },
+        level: 'error',
+        message: 'Concept Slider requires a negative prompt.',
+      });
+    }
   }
   if (modelConfig?.arch === 'fibo2' && (trainConfig?.train_text_encoder || trainConfig?.unload_text_encoder)) {
     messages.push({ target: { step: 'raw', label: 'Raw configuration' }, level: 'error',
@@ -174,17 +196,6 @@ export function validateTrainingConfig(
     });
   }
   datasetsConfig.forEach((dataset, index) => {
-    const datasetOption = datasetOptions.find(option => option.value === dataset.folder_path);
-    if (datasetOption?.encrypted) {
-      const remembered = isDatasetUnlocked(dataset.folder_path, datasetOption.name);
-      if (!remembered && !parseRemoteDatasetRef(dataset.folder_path)) {
-        messages.push({
-          target: { step: 'job-dataset', label: 'Target dataset', index },
-          level: 'warning',
-          message: `Dataset ${index + 1} is encrypted. Unlock it before starting or resuming this job.`,
-        });
-      }
-    }
     if (!dataset.is_reg && (!dataset.resolution || dataset.resolution.length === 0)) {
       messages.push({
         target: { step: 'job-dataset', label: 'Resolutions', index },

@@ -255,13 +255,14 @@ def capture_training_resume(process):
         reasons.append('Merging the adapter into the base model changes live parameterization')
     if getattr(process.train_config, 'do_paramiter_swapping', False):
         reasons.append('Optimizer parameter swapping has no exact continuation contract')
+    in_step = bool(getattr(process, '_in_training_step', False))
     if reasons:
         return {'version': 1, 'mode': 'approximate', 'reasons': reasons,
+                'next_step': process.step_num + int(in_step),
                 'preservation_batch_index': getattr(process, '_preservation_batch_index', 0)}
     from toolkit.memory_management import sync_grad_transfers
     sync_grad_transfers()
     parameters = list({id(param): param for group in process.optimizer.param_groups for param in group['params']}.values())
-    in_step = bool(getattr(process, '_in_training_step', False))
     scaler = getattr(process.accelerator, 'scaler', None)
     return {'version': 1, 'mode': 'exact', 'signature': training_signature(process),
             'next_step': process.step_num + int(in_step), 'epoch': process.epoch_num,
@@ -279,11 +280,18 @@ def capture_training_resume(process):
 
 
 def restore_preservation_schedule(process, state):
-    """Replay cadence remains resumable even when exact data order is unavailable."""
+    """Replay cadence and completed-step boundary remain resumable even when exact data order is unavailable."""
     if (not isinstance(state, dict) or state.get('version') != 1
             or state.get('mode') not in ('exact', 'approximate')
-            or 'preservation_batch_index' not in state
             or getattr(process.train_config, 'start_step', None) is not None):
+        return
+    if 'next_step' in state:
+        next_step = state['next_step']
+        if type(next_step) is not int or next_step < 0:
+            raise ValueError('Invalid saved next_step counter')
+        process.step_num = process.start_step = next_step
+        process._resumed_with_next_step = True
+    if 'preservation_batch_index' not in state:
         return
     index = state['preservation_batch_index']
     if type(index) is not int or index < 0:
@@ -329,6 +337,7 @@ def restore_training_resume(process, state):
         scaler.load_state_dict(state['scaler'])
     process.accelerator.step = state['accelerator_step']
     process.step_num = process.start_step = state['next_step']
+    process._resumed_with_next_step = True
     process.epoch_num = state['epoch']
     process.grad_accumulation_step = state['grad_accumulation_step']
     process._accumulated_microbatches = state['accumulated_microbatches']

@@ -18,15 +18,19 @@ test('production supervisor starts the front file server and worker directly', (
   const commands = buildAppCommands('start', 8675);
   const ui = commands.find(command => command.label === 'UI');
   const worker = commands.find(command => command.label === 'WORKER');
+  const updater = commands.find(command => command.label === 'UPDATER');
 
   assert.equal(ui.command, process.execPath);
   assert.equal(ui.critical, true);
+  assert.equal(ui.ipc, true);
   assert.equal(ui.args[0], path.join(UI_ROOT, 'dist', 'cron', 'fileServer.js'));
   assert.deepEqual(ui.args.slice(1), ['start', '--port', '8675']);
 
   assert.equal(worker.command, process.execPath);
   assert.equal(worker.critical, true);
+  assert.equal(worker.ipc, true);
   assert.deepEqual(worker.args, [path.join(UI_ROOT, 'dist', 'cron', 'worker.js')]);
+  assert.equal(updater.ipc, true);
 });
 
 test('development supervisor starts file server and worker ts-node-dev entrypoints', () => {
@@ -41,6 +45,7 @@ test('development supervisor starts file server and worker ts-node-dev entrypoin
   assert.deepEqual(ui.args.slice(-4), ['cron/fileServer.ts', 'dev', '--port', '3000']);
 
   assert.equal(worker.command, process.execPath);
+  assert.equal(worker.ipc, true);
   assert.equal(worker.args[0], path.join(UI_ROOT, 'node_modules', 'ts-node-dev', 'lib', 'bin.js'));
   assert.ok(worker.args.includes('--exit-child'));
   assert.ok(worker.args.includes('cron/worker.ts'));

@@ -45,7 +45,7 @@ from toolkit.checkpoint_cleanup import (
 from toolkit.checkpoint_transaction import (
     GENERATIONS, InvalidCheckpointError, begin_checkpoint, commit_checkpoint,
     committed_generations, generation_for_path, publish_exports, prune_generations,
-    validate_legacy_checkpoint, is_managed_export,
+    sweep_stale_checkpoint_staging, validate_legacy_checkpoint, is_managed_export,
 )
 from toolkit.clip_vision_adapter import ClipVisionAdapter
 from toolkit.custom_adapter import CustomAdapter
@@ -53,7 +53,6 @@ from toolkit.data_loader import get_dataloader_from_datasets, trigger_dataloader
 from toolkit.data_transfer_object.data_loader import FileItemDTO, DataLoaderBatchDTO
 from toolkit.ema import ExponentialMovingAverage
 from toolkit.embedding import Embedding
-from toolkit.encrypted_dataset import is_encrypted_dataset_path
 from toolkit.image_utils import show_tensors, show_latents, reduce_contrast
 from toolkit.ip_adapter import IPAdapter
 from toolkit.lora_special import LoRASpecialNetwork
@@ -68,7 +67,7 @@ from toolkit.optimizer_checkpoint import (
     atomic_save_optimizer_checkpoint,
     load_optimizer_checkpoint_for_resume,
 )
-from toolkit.paths import CONFIG_ROOT
+from toolkit.paths import CONFIG_ROOT, ENCRYPTED_DATASETS_REMOVED_MESSAGE, is_obsolete_encrypted_dataset_path
 from toolkit.progress_bar import ToolkitProgressBar
 from toolkit.prompt_utils import concat_prompt_embeds
 from toolkit.reference_adapter import ReferenceAdapter
@@ -111,11 +110,11 @@ from toolkit.basic import flush
 
 
 def validate_plain_training_datasets(dataset_configs):
-    """Reject retired encrypted training before choosing device/cache policies."""
+    """Reject obsolete encrypted dataset markers before choosing device/cache policies."""
     for dataset in dataset_configs:
         source = dataset.dataset_path or dataset.folder_path
-        if dataset.encrypted or (source and is_encrypted_dataset_path(source)):
-            raise ValueError('ENCRYPTED_DATASET_MIGRATION_REQUIRED: decrypt this dataset to a plain copy in Studio before training')
+        if getattr(dataset, 'encrypted', False) or (source and is_obsolete_encrypted_dataset_path(source)):
+            raise ValueError(ENCRYPTED_DATASETS_REMOVED_MESSAGE)
 
 
 class BaseSDTrainProcess(BaseTrainProcess):
@@ -667,6 +666,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
         if self.embed_config is not None:
             prefixes.append(self.embed_config.trigger)
         check_save_permissions(self.save_root, prefixes)
+        if self.accelerator.is_main_process:
+            sweep_stale_checkpoint_staging(self.save_root, print_acc)
         if self.accelerator.is_main_process and self.name != self.job.name:
             save_checkpoint_names(self.save_root, self._checkpoint_prefixes)
 
@@ -683,8 +684,12 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 for name in self.checkpoint_names()
                 for item in glob.glob(os.path.join(self.save_root, f"{glob.escape(name)}_*"))
             ))
-            # Separate files and directories
-            safetensors_files = [f for f in items if f.endswith('.safetensors')]
+            # Separate files and directories (exclude AuthenLoRA sidecar files from primary step retention count)
+            authenlora_sidecar_suffixes = ('_authenlora_mapper.safetensors', '_authenlora_baked.safetensors')
+            safetensors_files = [
+                f for f in items
+                if f.endswith('.safetensors') and not f.endswith(authenlora_sidecar_suffixes)
+            ]
             pt_files = [f for f in items if f.endswith('.pt')]
             directories = [d for d in items if os.path.isdir(d) and not d.endswith('.safetensors')]
             embed_files = []
@@ -744,10 +749,18 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 if not remove_old_save(item, print_acc):
                     # Keep its metadata too, and retry retention at the next save.
                     continue
-                # see if a yaml file with same name exists
-                yaml_file = os.path.splitext(item)[0] + ".yaml"
-                if os.path.exists(yaml_file):
-                    remove_old_save(yaml_file, print_acc)
+                # Remove associated YAML and AuthenLoRA sidecar files sharing the checkpoint stem
+                stem, ext = os.path.splitext(item)
+                sidecars = [stem + ".yaml"]
+                if ext == ".safetensors":
+                    sidecars.extend([
+                        stem + "_authenlora_mapper.safetensors",
+                        stem + "_authenlora_baked.safetensors",
+                        stem + "_authenlora.private.json",
+                    ])
+                for sidecar in sidecars:
+                    if os.path.exists(sidecar):
+                        remove_old_save(sidecar, print_acc)
             if combined_items:
                 latest_item = combined_items[-1]
         return latest_item
@@ -877,7 +890,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
         self.clean_up_saves()
         prune_generations(original_root, getattr(self.save_config, 'max_step_saves_to_keep', 4), print_acc, current_generation=generation)
         exported_primary = os.path.join(original_root, os.path.relpath(generation.primary, generation.directory))
-        self.post_save_hook(exported_primary if os.path.exists(exported_primary) else generation.primary)
+        if os.path.exists(exported_primary):
+            self.post_save_hook(exported_primary)
+        else:
+            print_acc(f"Skipping post_save_hook because exported checkpoint is unavailable: {exported_primary}")
         flush()
 
     def _write_checkpoint_files(self, step=None):
@@ -1364,14 +1380,25 @@ class BaseSDTrainProcess(BaseTrainProcess):
             name = self.job.name
         checkpoint_names = self.checkpoint_names(name)
 
+        allow_pt = (
+            getattr(self, 'embed_config', None) is not None
+            and name is not None
+            and name == self.embed_config.trigger
+        )
+
         def matches(path):
             basename = os.path.basename(path)
             prefixes = [prefix for prefix in checkpoint_names
                         if os.path.normcase(basename).startswith(os.path.normcase(prefix))]
-            if not prefixes or not self.is_loadable_save_path(path):
+            is_loadable = self.is_loadable_save_path(path) or (
+                allow_pt
+                and basename.lower().endswith('.pt')
+                and basename.lower() != 'optimizer.pt'
+            )
+            if not prefixes or not is_loadable:
                 return False
             suffix = basename[len(max(prefixes, key=len)):]
-            return (not any(marker in suffix for marker in ('_LoRA', '_refiner', '_t2i', '_cn'))
+            return (not any(marker in suffix for marker in ('_LoRA', '_refiner', '_t2i', '_cn', '_authenlora_mapper', '_authenlora_baked'))
                     and (not post or os.path.splitext(basename)[0].endswith(post)))
 
         candidates = []
@@ -3212,7 +3239,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
             compiled_refs = []  # (block_list, index, original_block) for rollback on failure
             try:
                 inner_unet_check = unwrap_model(self.sd.unet)
-                is_unet_offloaded = hasattr(inner_unet_check, '_memory_manager')
+                is_unet_offloaded = (
+                    hasattr(inner_unet_check, '_memory_manager')
+                    or hasattr(inner_unet_check, '_block_offload_manager')
+                )
 
                 is_unet_quantized = getattr(self.model_config, 'quantize', False)
 
@@ -3674,8 +3704,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 with self.timer('batch_cleanup'):
                     self._cleanup_training_batches(batch_list)
 
-                # don't do on first step
-                if self.step_num != self.start_step:
+                # Skip step 0 and legacy checkpoints that lacked next_step (avoiding immediate re-save)
+                if self.step_num > 0 and (self.step_num != self.start_step or getattr(self, '_resumed_with_next_step', False)):
                     if is_sample_step or is_save_step:
                         self.accelerator.wait_for_everyone()
 

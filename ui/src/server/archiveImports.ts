@@ -26,8 +26,8 @@ import {
 import { withProcessLease } from './processLease';
 import { isPathWithinRoot } from './pathContainment';
 import { getExtractedDatasetPath, readDatasetExportManifest } from './datasetTransfer';
+import { invalidateDatasetListingForPath } from './datasetListing';
 import { assertPlainDatasetPath } from './plainDatasetCommand';
-import { isEncryptedDatasetFolder } from './encryptedDatasets';
 import { listLayeredImages, validateLayeredImageAssets } from './layeredImages';
 import {
   safeNameSegment,
@@ -85,6 +85,23 @@ async function reserveName(operation: Operation, root: string, preferred: string
     }
     throw new Error('No publication name is available');
   });
+}
+
+export async function releaseReservedPublications(operation: Operation): Promise<void> {
+  if (operation.input.kind !== 'dataset-import' && operation.input.kind !== 'job-import') return;
+  const targetRoot =
+    operation.input.kind === 'job-import' ? await getTrainingFolder() : (await resolveDatasetScope()).datasetsRoot;
+  const canonicalRoot = await fs.realpath(targetRoot).catch(() => path.resolve(targetRoot));
+  for (const [slot, value] of Object.entries(operation.checkpoint)) {
+    if (typeof value !== 'string' || !value) continue;
+    for (const candidateRoot of new Set([canonicalRoot, path.resolve(targetRoot)])) {
+      const key = `publication:${createHash('sha256').update(`${candidateRoot}/${value}`.toLowerCase()).digest('hex')}`;
+      const owner = await db.runtime.get(key);
+      if (owner?.value === `${operation.id}:${slot}`) {
+        await db.runtime.delete(key, owner.version).catch(() => undefined);
+      }
+    }
+  }
 }
 async function publishDirectory(source: string, destination: string, operationID: string): Promise<void> {
   const marker = '.aitk-import-operation.json';
@@ -182,10 +199,10 @@ export async function executeArchiveImport(operation: Operation): Promise<unknow
       destination,
       operation.id,
     );
+    invalidateDatasetListingForPath(destination);
     result = {
       dataset: {
         name,
-        encrypted: isEncryptedDatasetFolder(destination),
         source: 'local',
         worker_id: 'local',
         worker_name: 'Local',

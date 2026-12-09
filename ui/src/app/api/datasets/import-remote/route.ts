@@ -1,22 +1,40 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
-import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
-import { Readable } from 'stream';
-import { pipeline } from 'stream/promises';
-import { getRemoteWorker, remoteFetch } from '@/server/remoteClient';
-import { extractZipSafely, getExtractedDatasetPath, readDatasetExportManifest } from '@/server/datasetTransfer';
-import { isEncryptedDatasetFolder, listDatasetSummaries } from '@/server/encryptedDatasets';
-import { nextAvailablePath } from '@/server/trainingJobTransfer';
-import type { DatasetSummary } from '@/types';
+import { readJsonCommand } from '@/server/commandInput';
+import { invalidateDatasetListingForPath } from '@/server/datasetListing';
 import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
+import { extractZipSafely, getExtractedDatasetPath, readDatasetExportManifest } from '@/server/datasetTransfer';
+import { assertPlainDatasetPath, withPlainDatasetCommand } from '@/server/plainDatasetCommand';
+import { listDatasetSummaries } from '@/server/plainDatasets';
+import { publishDatasetDirectory } from '@/server/publishDatasetDirectory';
+import { writeBoundedResponseBodyToFile } from '@/server/remoteCaptionResults';
+import { getRemoteWorker, remoteFetch } from '@/server/remoteClient';
+import { safeNameSegment } from '@/server/trainingJobTransfer';
+import type { DatasetSummary } from '@/types';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
-
-async function writeResponseBodyToFile(response: Response, targetPath: string) {
-  if (!response.body) throw new Error('Remote worker returned an empty dataset archive');
-  await pipeline(Readable.fromWeb(response.body as any), fs.createWriteStream(targetPath));
+async function publishExtractedDatasetAtomically(
+  datasetsRoot: string,
+  datasetSource: string,
+  preferredName: string,
+): Promise<string> {
+  const baseName = safeNameSegment(preferredName, 'dataset');
+  for (let suffix = 1; suffix < 10_000; suffix += 1) {
+    const candidateName = suffix === 1 ? baseName : `${baseName}_${suffix}`;
+    const targetPath = path.join(datasetsRoot, candidateName);
+    if (fs.existsSync(targetPath)) continue;
+    try {
+      await publishDatasetDirectory(datasetSource, targetPath);
+      invalidateDatasetListingForPath(targetPath);
+      return targetPath;
+    } catch (error: unknown) {
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      if (code === 'EEXIST' || fs.existsSync(targetPath)) continue;
+      throw error;
+    }
+  }
+  throw new Error('Could not allocate an available dataset folder name');
 }
 
 async function postCommand(request: Request) {
@@ -44,7 +62,7 @@ async function postCommand(request: Request) {
       body: JSON.stringify({ datasetName }),
       headers: { 'Content-Type': 'application/json' },
     });
-    await writeResponseBodyToFile(remoteResponse, uploadPath);
+    await writeBoundedResponseBodyToFile(remoteResponse, uploadPath);
     await extractZipSafely(uploadPath, extractRoot);
 
     const manifest = await readDatasetExportManifest(extractRoot);
@@ -52,16 +70,19 @@ async function postCommand(request: Request) {
     if (!fs.existsSync(datasetSource) || !fs.statSync(datasetSource).isDirectory()) {
       return Response.json({ error: 'Dataset payload missing from archive' }, { status: 400 });
     }
+    await assertPlainDatasetPath(datasetSource, extractRoot);
 
-    const targetPath = await nextAvailablePath(datasetsRoot, manifest.dataset.name || datasetName);
-    await fsp.cp(datasetSource, targetPath, { recursive: true, force: false, errorOnExist: true });
+    const targetPath = await publishExtractedDatasetAtomically(
+      datasetsRoot,
+      datasetSource,
+      manifest.dataset.name || datasetName,
+    );
 
     const importedName = path.basename(targetPath);
     const allDatasets = await listDatasetSummaries(datasetsRoot);
     const imported = allDatasets.find(dataset => dataset.name === importedName);
     const dataset: DatasetSummary = imported || {
       name: importedName,
-      encrypted: isEncryptedDatasetFolder(targetPath),
       source: 'local',
       worker_id: 'local',
       worker_name: 'Local',
@@ -74,8 +95,13 @@ async function postCommand(request: Request) {
       path: targetPath,
       renamed: importedName !== manifest.dataset.name,
     });
-  } catch (error) {
-    const status = error instanceof DatasetScopeError ? error.status : 500;
+  } catch (error: unknown) {
+    const status =
+      error instanceof DatasetScopeError
+        ? error.status
+        : error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : 500;
     return Response.json(
       { error: error instanceof Error ? error.message : 'Failed to import remote dataset' },
       { status },

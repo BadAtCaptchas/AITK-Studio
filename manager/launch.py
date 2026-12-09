@@ -81,10 +81,10 @@ def launch_ui(open_browser=True):
             % nodejs.MIN_NODE_MAJOR
         )
     _, major = nodejs.have_usable_node()
-    if major is not None and major < nodejs.MIN_NODE_MAJOR:
+    if major is None or major < nodejs.MIN_NODE_MAJOR:
         die(
-            "Node.js v%d found, but >= %d is required. Run `python3 -m manager sync`."
-            % (major, nodejs.MIN_NODE_MAJOR)
+            "No supported Node.js (>= %d.12, x64 on Windows) found. Run `python3 -m manager sync`."
+            % nodejs.MIN_NODE_MAJOR
         )
 
     # deps are installed here rather than by the npm script so the lockfile is
@@ -104,11 +104,18 @@ def launch_ui(open_browser=True):
     try:
         return proc.wait()
     except KeyboardInterrupt:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        if IS_WINDOWS:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         return 130
     finally:
         stop_event.set()

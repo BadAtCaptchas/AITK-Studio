@@ -1,14 +1,11 @@
 'use client';
-import useScopedState from '@/hooks/useScopedState';
-
 import classNames from 'classnames';
-import { CheckCircle2, Cloud, Image as ImageIcon, LockKeyhole } from 'lucide-react';
+import { Cloud, Image as ImageIcon } from 'lucide-react';
+import useScopedState from '@/hooks/useScopedState';
 
 type DatasetFolderIconSize = 'sm' | 'md' | 'lg';
 
 interface DatasetFolderIconProps {
-  encrypted?: boolean;
-  unlocked?: boolean;
   remote?: boolean;
   previewSrc?: string | null;
   size?: DatasetFolderIconSize;
@@ -61,8 +58,6 @@ const sizeClasses: Record<
 };
 
 export default function DatasetFolderIcon({
-  encrypted = false,
-  unlocked = false,
   remote = false,
   previewSrc = null,
   size = 'md',
@@ -71,13 +66,9 @@ export default function DatasetFolderIcon({
   const classes = sizeClasses[size];
   const [previewFailed, setPreviewFailed] = useScopedState(previewSrc ?? null, false);
   const showPreview = !!previewSrc && !previewFailed;
-  const badgeClass = encrypted
-    ? unlocked
-      ? 'border-emerald-500/60 bg-emerald-950 text-emerald-200'
-      : 'border-cyan-500/50 bg-cyan-950 text-cyan-200'
-    : remote
-      ? 'border-sky-500/50 bg-sky-950 text-sky-200'
-      : 'border-amber-300/40 bg-amber-950 text-amber-100';
+  const badgeClass = remote
+    ? 'border-sky-500/50 bg-sky-950 text-sky-200'
+    : 'border-amber-300/40 bg-amber-950 text-amber-100';
 
   return (
     <span className={classNames('relative block flex-none', classes.wrap, className)} aria-hidden="true">
@@ -128,7 +119,7 @@ export default function DatasetFolderIcon({
           <ImageIcon className={classes.glyph} strokeWidth={2.4} />
         </span>
       )}
-      {(encrypted || remote) && (
+      {remote && (
         <span
           className={classNames(
             'absolute flex items-center justify-center rounded-full border shadow-sm shadow-black/40',
@@ -136,15 +127,7 @@ export default function DatasetFolderIcon({
             badgeClass,
           )}
         >
-          {encrypted ? (
-            unlocked ? (
-              <CheckCircle2 className={classes.badgeIcon} strokeWidth={2.3} />
-            ) : (
-              <LockKeyhole className={classes.badgeIcon} strokeWidth={2.3} />
-            )
-          ) : (
-            <Cloud className={classes.badgeIcon} strokeWidth={2.3} />
-          )}
+          <Cloud className={classes.badgeIcon} strokeWidth={2.3} />
         </span>
       )}
     </span>

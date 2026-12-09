@@ -1,22 +1,20 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { executeArchiveImport, importRoot } from './archiveImports';
-import { runPendingOperations, type Operation } from './operations';
-import { setUploadState, ensureUploadDirectory, cleanupExpiredUploads } from './archiveUploadManifest';
-import { executeRemoteStart } from './remoteStartOperation';
+import { executeArchiveImport, importRoot, releaseReservedPublications } from './archiveImports';
+import { cleanupExpiredUploads, ensureUploadDirectory, setUploadState } from './archiveUploadManifest';
 import { db } from './db';
-import { getDatasetsRoot, getTrainingFolder } from './settings';
+import { runPendingOperations, type Operation } from './operations';
 import { isPathWithinRoot } from './pathContainment';
-import { executeDatasetDecryption, cleanupDatasetDecryption } from './datasetDecryptionOperation';
+import { executeRemoteStart } from './remoteStartOperation';
+import { getDatasetsRoot, getTrainingFolder } from './settings';
 
 async function execute(operation: Operation): Promise<unknown> {
-  if (operation.input.kind === 'dataset-decrypt') return executeDatasetDecryption(operation);
   if (operation.input.kind === 'remote-start') return executeRemoteStart(operation);
   return executeArchiveImport(operation);
 }
+
 async function cleanup(operation: Operation): Promise<void> {
   const input = operation.input;
-  if (input.kind === 'dataset-decrypt') return cleanupDatasetDecryption(operation);
   if (input.kind === 'remote-start') {
     if (operation.state !== 'completed')
       await db.jobs.updateIf(
@@ -45,6 +43,7 @@ async function cleanup(operation: Operation): Promise<void> {
     }
     return;
   }
+  await releaseReservedPublications(operation).catch(() => undefined);
   const root = await importRoot(input.kind);
   if (path.resolve(input.root) !== root || !/^[a-zA-Z0-9_-]{8,120}$/.test(input.uploadID)) return;
   if (input.chunked)
@@ -52,6 +51,7 @@ async function cleanup(operation: Operation): Promise<void> {
   const directory = await ensureUploadDirectory(root, input.uploadID);
   await fs.rm(directory, { recursive: true, force: true });
 }
+
 export async function processOperations(shouldContinue: () => boolean = () => true): Promise<void> {
   await runPendingOperations(execute, cleanup, shouldContinue);
   for (const kind of ['dataset-import', 'job-import'] as const) await cleanupExpiredUploads(await importRoot(kind));

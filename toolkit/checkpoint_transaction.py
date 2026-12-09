@@ -218,6 +218,27 @@ def begin_checkpoint(save_root):
     return tempfile.mkdtemp(prefix=".tmp-", dir=generations)
 
 
+def sweep_stale_checkpoint_staging(save_root, warn=print):
+    """Remove leftover .tmp-* directories from interrupted prior runs once attempt fencing owns save_root."""
+    generations = Path(save_root) / GENERATIONS
+    if _is_link(generations) or not generations.is_dir():
+        return 0
+    expected_parent = generations.resolve()
+    removed = 0
+    for entry in list(generations.iterdir()):
+        if not entry.name.startswith(".tmp-") or _is_link(entry) or not entry.is_dir():
+            continue
+        try:
+            resolved = entry.resolve()
+            if resolved.parent == expected_parent:
+                shutil.rmtree(resolved)
+                removed += 1
+        except OSError as error:
+            if warn:
+                warn(f"Warning: could not remove stale checkpoint staging {entry}: {error}")
+    return removed
+
+
 def _sync_file(path):
     with open(path, "r+b") as handle:
         os.fsync(handle.fileno())

@@ -1,10 +1,14 @@
-import { isRecord } from './commandInput';
-import { isEncryptedDatasetFolder } from './encryptedDatasets';
-import { listLayeredImages, validateLayeredImageAssets } from './layeredImages';
-import archiver from 'archiver';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
+import archiver from 'archiver';
+import { isRecord } from './commandInput';
+import { listLayeredImages, validateLayeredImageAssets } from './layeredImages';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+} from './plainDatasets';
 export { extractZipSafely } from './safeArchive';
 import {
   isPathInside as isArchivePathInside,
@@ -28,7 +32,7 @@ export type DatasetExportManifest = {
   dataset: {
     name: string;
     archivePath: 'dataset';
-    encrypted: boolean;
+    encrypted?: false;
   };
 };
 
@@ -39,6 +43,11 @@ export function datasetExportFileName(datasetName: string) {
 
 export async function createDatasetExportArchive(datasetName: string, datasetFolder: string, outputPath: string) {
   const realDatasetFolder = await fsp.realpath(datasetFolder).catch(() => path.resolve(datasetFolder));
+  if (isObsoleteEncryptedDatasetFolder(realDatasetFolder)) {
+    throw Object.assign(new Error(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`), {
+      status: 410,
+    });
+  }
   await listLayeredImages(realDatasetFolder);
   const files = await listFilesRecursive(realDatasetFolder, shouldIncludeDatasetExportPath);
   const manifest: DatasetExportManifest = {
@@ -52,7 +61,7 @@ export async function createDatasetExportArchive(datasetName: string, datasetFol
     dataset: {
       name: datasetName,
       archivePath: 'dataset',
-      encrypted: isEncryptedDatasetFolder(realDatasetFolder),
+      encrypted: false,
     },
   };
 
@@ -78,21 +87,39 @@ export async function createDatasetExportArchive(datasetName: string, datasetFol
   return manifest;
 }
 
-
 export async function readDatasetExportManifest(extractRoot: string): Promise<DatasetExportManifest> {
   const filename = path.join(extractRoot, 'manifest.json');
   if ((await fsp.stat(filename)).size > 2 * 1024 ** 2) throw new Error('Dataset manifest exceeds the JSON limit');
   const manifest: unknown = JSON.parse(await fsp.readFile(filename, 'utf-8'));
-  if (!isRecord(manifest) || manifest.format !== DATASET_EXPORT_FORMAT || manifest.version !== DATASET_EXPORT_VERSION ||
-      !isRecord(manifest.dataset) || manifest.dataset.archivePath !== 'dataset' || typeof manifest.dataset.name !== 'string' ||
-      manifest.dataset.name.length > 512 || typeof manifest.dataset.encrypted !== 'boolean' || !isRecord(manifest.source) ||
-      manifest.source.app !== 'ai-toolkit' || typeof manifest.source.datasetName !== 'string' || typeof manifest.exportedAt !== 'string') {
+  if (
+    !isRecord(manifest) ||
+    manifest.format !== DATASET_EXPORT_FORMAT ||
+    manifest.version !== DATASET_EXPORT_VERSION ||
+    !isRecord(manifest.dataset) ||
+    manifest.dataset.archivePath !== 'dataset' ||
+    typeof manifest.dataset.name !== 'string' ||
+    manifest.dataset.name.length > 512 ||
+    (manifest.dataset.encrypted !== undefined && typeof manifest.dataset.encrypted !== 'boolean') ||
+    !isRecord(manifest.source) ||
+    manifest.source.app !== 'ai-toolkit' ||
+    typeof manifest.source.datasetName !== 'string' ||
+    typeof manifest.exportedAt !== 'string'
+  ) {
     throw new Error('Unsupported dataset export archive');
   }
+  if (manifest.dataset.encrypted === true) {
+    throw Object.assign(new Error(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`), {
+      status: 410,
+    });
+  }
   await validateLayeredImageAssets(getExtractedDatasetPath(extractRoot, manifest.dataset.archivePath));
-  return { format: DATASET_EXPORT_FORMAT, version: DATASET_EXPORT_VERSION, exportedAt: manifest.exportedAt,
+  return {
+    format: DATASET_EXPORT_FORMAT,
+    version: DATASET_EXPORT_VERSION,
+    exportedAt: manifest.exportedAt,
     source: { app: 'ai-toolkit', datasetName: manifest.source.datasetName },
-    dataset: { name: manifest.dataset.name, archivePath: 'dataset', encrypted: manifest.dataset.encrypted } };
+    dataset: { name: manifest.dataset.name, archivePath: 'dataset', encrypted: false },
+  };
 }
 
 export function getExtractedDatasetPath(extractRoot: string, archivePath: string) {

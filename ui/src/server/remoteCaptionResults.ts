@@ -1,18 +1,28 @@
-import fs from 'fs';
 import { randomUUID } from 'crypto';
-import { claimJobMaintenance } from './jobAttempts';
-import { withProcessLease, LeaseBusyError } from './processLease';
-import { decodeJobCursor, encodeJobCursor } from './jobsApiList';
+import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
-import { Readable } from 'stream';
+import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
-import { db, type JobUpdateInput } from './db';
-import { getKeyForRequiredDataset, normalizeEncryptedKeyMap } from './encryptedDatasets';
-import { clearDurableEncryptedDatasetKeys, getDurableEncryptedDatasetKeys, getDurableKeySnapshot } from './encryptedDatasetSecrets';
-import { getDatasetsRoot } from './settings';
-import { resolveDatasetDirectoryInsideRoot } from './remoteCaptionSecurity';
+import type { Job } from '../types';
+import { MAX_IMPORT_BYTES } from './archiveImports';
+import { invalidateDatasetListingForPath } from './datasetListing';
 import { extractZipSafely, getExtractedDatasetPath, readDatasetExportManifest } from './datasetTransfer';
+import { db, type JobUpdateInput } from './db';
+import { claimJobMaintenance } from './jobAttempts';
+import { decodeJobCursor, encodeJobCursor } from './jobsApiList';
+import { assertPlainDatasetPath } from './plainDatasetCommand';
+import { ENCRYPTED_DATASETS_REMOVED_CODE, ENCRYPTED_DATASETS_REMOVED_MESSAGE } from './plainDatasets';
+import { LeaseBusyError, withProcessLease } from './processLease';
+import { publishDatasetDirectory } from './publishDatasetDirectory';
+import {
+  getJobRemoteCaptionState,
+  getRemoteCaptionState,
+  patchRemoteCaptionState,
+  type RemoteCaptionState,
+} from './remoteCaptionJobs';
+import { mergePlainCaptionDataset } from './remoteCaptionMerge';
+import { resolveDatasetDirectoryInsideRoot } from './remoteCaptionSecurity';
 import {
   getRemoteBackgroundPollEligibility,
   getRemoteWorker,
@@ -23,15 +33,8 @@ import {
   remoteJson,
   syncRemoteJob,
 } from './remoteClient';
-import {
-  getJobRemoteCaptionState,
-  getRemoteCaptionState,
-  patchRemoteCaptionState,
-  type RemoteCaptionState,
-} from './remoteCaptionJobs';
-import { mergeEncryptedCaptionDataset, mergePlainCaptionDataset } from './remoteCaptionMerge';
-import { nextAvailablePath } from './trainingJobTransfer';
-import type { Job } from '../types';
+import { getDatasetsRoot } from './settings';
+import { safeNameSegment } from './trainingJobTransfer';
 
 declare global {
   var __aitkRemoteCaptionResultSyncs: Set<string> | undefined;
@@ -48,10 +51,36 @@ function nowIso() {
   return new Date().toISOString();
 }
 
-async function writeResponseBodyToFile(response: Response, targetPath: string) {
+export async function writeBoundedResponseBodyToFile(
+  response: Response,
+  targetPath: string,
+  maxBytes = MAX_IMPORT_BYTES,
+): Promise<void> {
   if (!response.body) throw new Error('Remote worker returned an empty dataset archive');
+  const declaredLength = Number(response.headers.get('content-length') || '');
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new Error(`Remote dataset archive exceeds the maximum size limit (${maxBytes} bytes)`);
+  }
+
   await fsp.mkdir(path.dirname(targetPath), { recursive: true });
-  await pipeline(Readable.fromWeb(response.body as any), fs.createWriteStream(targetPath));
+  let totalBytes = 0;
+  const byteLimiter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        callback(new Error(`Remote dataset archive exceeds the maximum size limit (${maxBytes} bytes)`));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+
+  try {
+    await pipeline(Readable.fromWeb(response.body as any), byteLimiter, fs.createWriteStream(targetPath));
+  } catch (error) {
+    await fsp.rm(targetPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function updateRemoteCaptionState(
@@ -61,37 +90,49 @@ async function updateRemoteCaptionState(
 ) {
   const jobConfig = JSON.parse(job.job_config);
   const nextConfig = patchRemoteCaptionState(jobConfig, patch);
-  const updated = await db.jobs.updateIf(job.id, { attempt_id: job.attempt_id ?? null, status: job.status, updated_at: new Date(job.updated_at) }, {
-    ...extraJobPatch,
-    job_config: JSON.stringify(nextConfig),
-    remote_sync_at: new Date(),
-  });
+  const updated = await db.jobs.updateIf(
+    job.id,
+    { attempt_id: job.attempt_id ?? null, status: job.status, updated_at: new Date(job.updated_at) },
+    {
+      ...extraJobPatch,
+      job_config: JSON.stringify(nextConfig),
+      remote_sync_at: new Date(),
+    },
+  );
   if (!updated) throw new Error('Caption result ownership changed');
   return updated;
 }
 
-async function durableKeyForRemoteCaption(job: Job, state: RemoteCaptionState) {
-  const durableKeys = await getDurableEncryptedDatasetKeys(job.id);
-  const keyMap = normalizeEncryptedKeyMap(durableKeys);
-  return getKeyForRequiredDataset(keyMap, {
-    path: state.originalDatasetPath,
-    name: state.originalDatasetName,
-  });
-}
-
 async function importDatasetFallback(datasetsRoot: string, sourceDatasetPath: string, preferredName: string) {
-  const targetPath = await nextAvailablePath(datasetsRoot, preferredName);
-  await fsp.cp(sourceDatasetPath, targetPath, { recursive: true, force: false, errorOnExist: true });
-  return targetPath;
+  await assertPlainDatasetPath(sourceDatasetPath, path.dirname(sourceDatasetPath));
+  await fsp.mkdir(datasetsRoot, { recursive: true });
+  const baseName = safeNameSegment(preferredName, 'dataset');
+  for (let suffix = 1; suffix < 10_000; suffix += 1) {
+    const candidateName = suffix === 1 ? baseName : `${baseName}_${suffix}`;
+    const targetPath = path.join(datasetsRoot, candidateName);
+    if (fs.existsSync(targetPath)) continue;
+    try {
+      await publishDatasetDirectory(sourceDatasetPath, targetPath);
+      invalidateDatasetListingForPath(targetPath);
+      return targetPath;
+    } catch (error: unknown) {
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      if (code === 'EEXIST' || fs.existsSync(targetPath)) continue;
+      throw error;
+    }
+  }
+  throw new Error('Could not allocate an available fallback dataset folder name');
 }
 
 async function mergeRemoteCaptionDataset(
-  job: Job,
+  _job: Job,
   state: RemoteCaptionState,
   sourceDatasetPath: string,
   manifestName: string,
 ) {
-  if (state.encrypted) throw new Error('ENCRYPTED_DATASET_MIGRATION_REQUIRED: Decrypt the legacy dataset before processing caption results.');
+  if (state.encrypted) {
+    throw new Error(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`);
+  }
   const originalDatasetPath = path.resolve(state.originalDatasetPath);
   const datasetsRoot = await getDatasetsRoot();
   const originalExists = fs.existsSync(originalDatasetPath) && fs.statSync(originalDatasetPath).isDirectory();
@@ -118,6 +159,7 @@ async function mergeRemoteCaptionDataset(
     captionExtension: state.captionExtension,
     recaption: state.recaption,
   });
+  invalidateDatasetListingForPath(realOriginalDatasetPath);
   return { jobPatch: {}, statePatch: {}, mergeStats };
 }
 
@@ -162,7 +204,6 @@ async function syncOwnedRemoteCaptionResult(
   const datasetsRoot = await getDatasetsRoot();
   let workRoot: string | null = null;
   let workingJob = job;
-  const keySnapshot = await getDurableKeySnapshot(job.id);
   let markedDownloading = false;
 
   try {
@@ -208,7 +249,7 @@ async function syncOwnedRemoteCaptionResult(
       }
       throw error;
     }
-    await writeResponseBodyToFile(remoteResponse, zipPath);
+    await writeBoundedResponseBodyToFile(remoteResponse, zipPath);
     await extractZipSafely(zipPath, extractRoot);
 
     const manifest = await readDatasetExportManifest(extractRoot);
@@ -224,7 +265,7 @@ async function syncOwnedRemoteCaptionResult(
     const importedFallbackPath =
       'importedFallbackPath' in merged.statePatch ? merged.statePatch.importedFallbackPath : '';
     const usedFallback = 'fallback' in merged.mergeStats && merged.mergeStats.fallback === true;
-    const updated = await updateRemoteCaptionState(
+    return await updateRemoteCaptionState(
       workingJob,
       {
         ...merged.statePatch,
@@ -243,10 +284,6 @@ async function syncOwnedRemoteCaptionResult(
           : `Remote captions merged (${merged.mergeStats.copied} copied, ${merged.mergeStats.skipped} skipped)`,
       },
     );
-    await clearDurableEncryptedDatasetKeys(workingJob.id, keySnapshot).catch(error =>
-      console.error('Error clearing durable encrypted dataset keys:', error),
-    );
-    return updated;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Remote caption result download failed';
     const latest = await db.jobs.findById(workingJob.id).catch(() => null);
@@ -280,7 +317,14 @@ export async function syncRemoteCaptionResultForJob(
 ): Promise<Job> {
   if (!['completed', 'editing'].includes(job.status) || isLocalWorker(job.worker_id) || !job.remote_job_id) return job;
   const state = getJobRemoteCaptionState(job);
-  if (!state || job.status === 'completed' && (state.downloadStatus === 'merged' && !options.force || state.downloadStatus === 'failed' && !options.force && !options.retryFailed)) return job;
+  if (
+    !state ||
+    (job.status === 'completed' &&
+      ((state.downloadStatus === 'merged' && !options.force) ||
+        (state.downloadStatus === 'failed' && !options.force && !options.retryFailed)))
+  ) {
+    return job;
+  }
   try {
     return await withProcessLease('caption-result:' + job.id, async () => {
       let fresh = await db.jobs.findById(job.id);
@@ -289,17 +333,26 @@ export async function syncRemoteCaptionResultForJob(
       // Acquiring this lease proves any previous merger is dead. Restore only
       // the exact maintenance attempt recorded before its claim.
       if (fresh?.status === 'editing' && recovery?.value === fresh.attempt_id) {
-        fresh = await db.jobs.updateIf(fresh.id, { attempt_id: fresh.attempt_id ?? null, status: 'editing' }, { status: 'completed' });
+        fresh = await db.jobs.updateIf(
+          fresh.id,
+          { attempt_id: fresh.attempt_id ?? null, status: 'editing' },
+          { status: 'completed' },
+        );
       }
       if (!fresh || fresh.status !== 'completed') return fresh || job;
       const attemptID = randomUUID();
-      if (!await db.runtime.compareAndSwap(recoveryKey, recovery?.version ?? null, attemptID)) return fresh;
+      if (!(await db.runtime.compareAndSwap(recoveryKey, recovery?.version ?? null, attemptID))) return fresh;
       const claimed = await claimJobMaintenance(fresh, 'editing', attemptID);
       if (!claimed) return fresh;
       let result = claimed;
-      try { result = await syncOwnedRemoteCaptionResult(claimed, options); }
-      finally {
-        const restored = await db.jobs.updateIf(claimed.id, { attempt_id: claimed.attempt_id ?? null, status: 'editing' }, { status: 'completed' });
+      try {
+        result = await syncOwnedRemoteCaptionResult(claimed, options);
+      } finally {
+        const restored = await db.jobs.updateIf(
+          claimed.id,
+          { attempt_id: claimed.attempt_id ?? null, status: 'editing' },
+          { status: 'completed' },
+        );
         if (restored) {
           result = restored;
           const owner = await db.runtime.get(recoveryKey);
@@ -324,6 +377,10 @@ export async function syncRemoteCaptionResults() {
     const synced = await syncRemoteJob(job);
     results.push(await syncRemoteCaptionResultForJob(synced));
   }
-  await db.runtime.compareAndSwap('caption-sync:cursor', prior?.version ?? null, jobs.length === 25 ? encodeJobCursor(jobs[jobs.length - 1]) : '');
+  await db.runtime.compareAndSwap(
+    'caption-sync:cursor',
+    prior?.version ?? null,
+    jobs.length === 25 ? encodeJobCursor(jobs[jobs.length - 1]) : '',
+  );
   return results;
 }

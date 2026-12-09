@@ -10,7 +10,6 @@ import unittest
 from types import SimpleNamespace
 
 import torch
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image, ImageDraw
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,7 +25,6 @@ except Exception:
 from toolkit import image_io, image_utils
 from toolkit.config_modules import DatasetConfig
 from toolkit.data_loader import AiToolkitDataset
-from toolkit.encrypted_dataset import EncryptedDatasetReader
 
 
 class FakeSD:
@@ -184,61 +182,13 @@ class JPEGXLDatasetTest(unittest.TestCase):
         self.assertIsNotNone(item.inpaint_tensor)
         self.assertEqual(tuple(item.inpaint_tensor.shape), (4, 32, 32))
 
-    def test_encrypted_jxl_opens_from_detached_bytes(self):
+    def test_obsolete_encrypted_dataset_marker_is_rejected(self):
         encrypted_root = os.path.join(self.root, "encrypted")
-        objects_root = os.path.join(encrypted_root, "objects")
-        os.makedirs(objects_root)
-        key = os.urandom(32)
-        aes = AESGCM(key)
-
-        image_path = os.path.join(self.root, "private.jxl")
-        _write_rgb_jxl(image_path, size=(11, 7), color=(12, 34, 56))
-        with open(image_path, "rb") as f:
-            image_bytes = f.read()
-
-        def encrypt(data: bytes, aad: bytes):
-            nonce = os.urandom(12)
-            return {"nonce": _b64(nonce), "data": _b64(aes.encrypt(nonce, data, aad))}
-
-        object_path = "objects/media.bin"
-        with open(os.path.join(encrypted_root, object_path), "w", encoding="utf-8") as f:
-            json.dump(encrypt(image_bytes, b"aitk-encrypted-object:objects/media.bin"), f)
-
-        catalog = {
-            "version": 1,
-            "items": [
-                {
-                    "id": "jxl1",
-                    "name": "private.jxl",
-                    "extension": ".jxl",
-                    "mimeType": "image/jxl",
-                    "mediaKind": "image",
-                    "objectPath": object_path,
-                    "size": len(image_bytes),
-                    "width": 11,
-                    "height": 7,
-                    "createdAt": "2026-06-16T00:00:00Z",
-                    "updatedAt": "2026-06-16T00:00:00Z",
-                }
-            ],
-        }
-        manifest = {
-            "format": "aitk-encrypted-dataset",
-            "version": 1,
-            "crypto": {
-                "algorithm": "AES-256-GCM",
-                "kdf": {"type": "KEYFILE-SHA256", "keyLength": 32},
-            },
-            "catalog": encrypt(json.dumps(catalog).encode("utf-8"), b"aitk-encrypted-catalog:v1"),
-        }
+        os.makedirs(encrypted_root)
         with open(os.path.join(encrypted_root, ".aitk_encrypted_dataset.json"), "w", encoding="utf-8") as f:
-            json.dump(manifest, f)
-
-        reader = EncryptedDatasetReader(encrypted_root, key=key)
-        loaded = reader.open_image(reader.items[0], mode="RGB")
-
-        self.assertEqual(loaded.size, (11, 7))
-        self.assertEqual(loaded.getpixel((0, 0)), (12, 34, 56))
+            json.dump({"format": "aitk-encrypted-dataset", "version": 1}, f)
+        with self.assertRaisesRegex(ValueError, "ENCRYPTED_DATASETS_REMOVED"):
+            AiToolkitDataset(DatasetConfig(folder_path=encrypted_root), batch_size=1, sd=FakeSD())
 
 
 if __name__ == "__main__":

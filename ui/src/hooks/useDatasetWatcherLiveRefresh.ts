@@ -70,7 +70,6 @@ export default function useDatasetWatcherLiveRefresh({
   const statusSignatureRef = useRef('');
   const refreshSignatureRef = useRef('');
   const initializedRef = useRef(false);
-  const busyRef = useRef(false);
   const startedAtRef = useRef(0);
   useEffect(() => {
     onRefreshRef.current = onRefresh;
@@ -80,21 +79,37 @@ export default function useDatasetWatcherLiveRefresh({
     refreshSignatureRef.current = '';
     initializedRef.current = false;
     startedAtRef.current = Date.now();
-  }, [datasetName, enabled, null, workerID]);
+  }, [datasetName, enabled, workerID]);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    let inflightController: AbortController | null = null;
+    let consecutiveFailures = 0;
+    let timer: number | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      const delay =
+        consecutiveFailures === 0
+          ? intervalMs
+          : Math.min(60_000, intervalMs * 2 ** Math.min(consecutiveFailures, 4));
+      timer = window.setTimeout(() => void pollWatchers(), delay);
+    };
+
     const pollWatchers = async () => {
-      if (busyRef.current) return;
-      busyRef.current = true;
+      if (cancelled || inflightController) return;
+      const controller = new AbortController();
+      inflightController = controller;
       try {
         const res = await apiClient.get('/api/datasets/watchers', {
           params: {
             ...(datasetName ? { datasetName } : {}),
             worker_id: workerID,
           },
+          signal: controller.signal,
         });
-        if (cancelled) return;
+        if (cancelled || controller.signal.aborted) return;
+        consecutiveFailures = 0;
         const watchers = Array.isArray(res.data?.watchers) ? (res.data.watchers as DatasetWatcherListItem[]) : [];
         const statuses = (res.data?.statuses || {}) as Record<string, DatasetWatcherStatus>;
         setHasActiveWatchers(watchers.some(watcher => watcher.enabled !== false));
@@ -111,22 +126,27 @@ export default function useDatasetWatcherLiveRefresh({
         initializedRef.current = true;
         if (changed || recentInitialWork) onRefreshRef.current();
       } catch (error) {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
+          consecutiveFailures += 1;
           console.warn('Dataset watcher status refresh failed:', error);
           setHasActiveWatchers(false);
           setWatchers([]);
           setStatuses({});
         }
       } finally {
-        busyRef.current = false;
+        if (inflightController === controller) {
+          inflightController = null;
+        }
+        scheduleNext();
       }
     };
     void pollWatchers();
-    const interval = window.setInterval(pollWatchers, intervalMs);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      inflightController?.abort();
+      inflightController = null;
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [datasetName, enabled, intervalMs, null, workerID, setHasActiveWatchers, setWatchers, setStatuses]);
+  }, [datasetName, enabled, intervalMs, workerID, setHasActiveWatchers, setWatchers, setStatuses]);
   return { hasActiveWatchers, watchers, statuses };
 }

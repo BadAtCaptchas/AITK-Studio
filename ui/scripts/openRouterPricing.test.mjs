@@ -41,7 +41,7 @@ test('OpenRouter caption pricing does not fetch while offline and still uses fal
     },
   };
 
-  const fallback = await getOpenRouterCaptionPricing('x-ai/grok-4.3');
+  const fallback = await getOpenRouterCaptionPricing('x-ai/grok-4.7');
   const unknown = await getOpenRouterCaptionPricing('unknown/model');
 
   assert.equal(fetchCalls, 0);

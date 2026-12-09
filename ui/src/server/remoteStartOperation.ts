@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
+import type { JobStartRequest } from '../types';
 import { db } from './db';
-import { prepareJobStart, startPreparedJob, JobStartError } from './jobStart';
+import { JobStartError, prepareJobStart, startPreparedJob } from './jobStart';
 import {
   activeOperationForResource,
   enqueueOperation,
@@ -9,19 +10,21 @@ import {
   updateOperation,
   type Operation,
 } from './operations';
-import { rememberOperationKeys, fetchOperationKeys } from './operationKeys';
-import type { JobStartRequest } from '../types';
 
 function configHash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
+
 export async function acceptRemoteStart(jobID: string, request: JobStartRequest): Promise<Operation> {
   const prior = request.idempotencyKey
     ? await getOperation(operationID('remote-start', request.idempotencyKey))
     : null;
   if (prior) {
     if (prior.input.kind !== 'remote-start' || prior.input.jobID !== jobID) {
-      throw new JobStartError({ error: 'Idempotency key belongs to a different command', code: 'IDEMPOTENCY_KEY_CONFLICT' }, 409);
+      throw new JobStartError(
+        { error: 'Idempotency key belongs to a different command', code: 'IDEMPOTENCY_KEY_CONFLICT' },
+        409,
+      );
     }
     // Completion acknowledges the original command even while that job is still
     // running, or a newer command owns it. Replaying must never start it again.
@@ -32,22 +35,16 @@ export async function acceptRemoteStart(jobID: string, request: JobStartRequest)
     throw new JobStartError({ error: 'Another start command owns this job', code: 'JOB_ACTIVE' }, 409);
   }
   const existing = prior || active;
-  if (existing && existing.state !== 'needs-keys') return existing;
-  const prepared = await prepareJobStart(jobID, request.encryptedDatasetKeys, request.durableEncryptedDatasetKeys, {
-    operationID: existing?.id,
-  });
-  const operation =
-    existing ||
-    (await enqueueOperation(
-      {
-        kind: 'remote-start',
-        jobID,
-        durableKeys: prepared.useDurableEncryptedKeys,
-        needsEphemeralKeys: prepared.encryptedKeysForLaunch.length > 0 && !prepared.useDurableEncryptedKeys,
-        configHash: configHash(prepared.job.job_config),
-      },
-      request.idempotencyKey,
-    ));
+  if (existing) return existing;
+  const prepared = await prepareJobStart(jobID);
+  const operation = await enqueueOperation(
+    {
+      kind: 'remote-start',
+      jobID,
+      configHash: configHash(prepared.job.job_config),
+    },
+    request.idempotencyKey,
+  );
   if (['completed', 'failed', 'canceled'].includes(operation.state)) return operation;
   const claimed = await db.jobs.updateIf(
     jobID,
@@ -64,10 +61,18 @@ export async function acceptRemoteStart(jobID: string, request: JobStartRequest)
     },
   );
   if (!claimed && (await db.jobs.findById(jobID))?.attempt_id !== operation.id) {
+    const activeNow = await activeOperationForResource(`job:${jobID}`);
+    if (activeNow && activeNow.id !== operation.id) {
+      return activeNow;
+    }
     await updateOperation(operation.id, { state: 'failed', error: 'Job changed before remote start acceptance' });
     throw new JobStartError({ error: 'Job changed before remote start acceptance' }, 409);
   }
   await db.runtime.compareAndSwap(`operation-pending:${operation.id}`, null, operation.id);
+  const latest = (await getOperation(operation.id)) || operation;
+  if (latest.state !== 'retrying') {
+    return latest;
+  }
   return updateOperation(operation.id, { state: 'queued', nextAttemptAt: 0, error: null });
 }
 
@@ -88,7 +93,7 @@ export async function executeRemoteStart(operation: Operation): Promise<unknown>
     );
     if (!job) throw new Error('Job changed before operation acceptance');
   }
-  const prepared = await prepareJobStart(input.jobID, undefined, false, { operationID: operation.id });
+  const prepared = await prepareJobStart(input.jobID, { operationID: operation.id });
   let progressWrites = Promise.resolve();
   const result = await startPreparedJob(prepared, {
     operationID: operation.id,

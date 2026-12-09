@@ -1,53 +1,27 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
-import { isRecord, readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import fs from 'fs';
 import path from 'path';
-import { webcrypto } from 'crypto';
+import { isRecord, readJsonCommand } from '@/server/commandInput';
+import { DATASET_MEDIA_EXTENSIONS } from '@/server/datasetImages';
 import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+} from '@/server/plainDatasets';
+import {
+  considerRandomPromptCandidate as considerCandidate,
   getRandomPromptCaptionExtCandidates,
   normalizeRandomPromptCaptionExt,
   parseRandomPromptCaptionText,
-  parseRandomPromptCaptionTextAuto,
-  considerRandomPromptCandidate as considerCandidate,
   type DatasetPromptRequest,
   type RandomPromptCandidate,
   type RandomPromptState,
 } from '@/server/randomPromptCaptions';
 import { scanRemoteRandomPromptDataset } from '@/server/remoteRandomPrompt';
-import {
-  getKeyForRequiredDataset,
-  isEncryptedDatasetFolder,
-  normalizeEncryptedKeyMap,
-  readEncryptedManifest,
-  resolveEncryptedObjectPath,
-} from '@/server/encryptedDatasets';
-import type { EncryptedDatasetCatalog, EncryptedDatasetItem, EncryptedDatasetStartKey } from '@/types';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
-type EncryptedPayload = {
-  nonce: string;
-  data: string;
-};
-
-const mediaExtensions = [
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.webp',
-  '.jxl',
-  '.mp4',
-  '.avi',
-  '.mov',
-  '.mkv',
-  '.wmv',
-  '.m4v',
-  '.flv',
-  '.mp3',
-  '.wav',
-  '.flac',
-  '.ogg',
-];
+const mediaExtensionSet = new Set<string>(DATASET_MEDIA_EXTENSIONS);
 
 function isPathInside(parent: string, child: string) {
   const relative = path.relative(path.resolve(parent), path.resolve(child));
@@ -75,79 +49,6 @@ function findCaptionForMedia(mediaPath: string, captionExt: string) {
   return null;
 }
 
-function base64ToBytes(value: string) {
-  return Buffer.from(value, 'base64');
-}
-
-async function decryptAesGcmToText(keyB64: string, payload: EncryptedPayload, aad: string) {
-  const cryptoKey = await webcrypto.subtle.importKey(
-    'raw',
-    base64ToBytes(keyB64),
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt'],
-  );
-  const decrypted = await webcrypto.subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: base64ToBytes(payload.nonce),
-      additionalData: new TextEncoder().encode(aad),
-      tagLength: 128,
-    },
-    cryptoKey,
-    base64ToBytes(payload.data),
-  );
-  return new TextDecoder().decode(decrypted);
-}
-
-async function decryptEncryptedCatalog(datasetPath: string, keyB64: string) {
-  const manifest = await readEncryptedManifest(datasetPath);
-  const catalogText = await decryptAesGcmToText(keyB64, manifest.catalog, 'aitk-encrypted-catalog:v1');
-  return JSON.parse(catalogText) as EncryptedDatasetCatalog;
-}
-
-async function decryptEncryptedCaption(datasetPath: string, item: EncryptedDatasetItem, keyB64: string) {
-  if (!item.captionObjectPath) return '';
-  const captionPath = resolveEncryptedObjectPath(datasetPath, item.captionObjectPath);
-  if (!fs.existsSync(captionPath)) return '';
-  const payload = JSON.parse(fs.readFileSync(captionPath, 'utf-8')) as EncryptedPayload;
-  return decryptAesGcmToText(keyB64, payload, `aitk-encrypted-object:${item.captionObjectPath}`);
-}
-
-async function scanEncryptedDatasetFolder(
-  datasetPath: string,
-  keyB64: string,
-  defaultCaption: string,
-  state: RandomPromptState,
-) {
-  const catalog = await decryptEncryptedCatalog(datasetPath, keyB64);
-
-  for (const item of catalog.items) {
-    state.scannedMediaCount += 1;
-    let prompt = '';
-    let source: RandomPromptCandidate['source'] = 'caption';
-
-    if (item.captionObjectPath) {
-      prompt = parseRandomPromptCaptionTextAuto(await decryptEncryptedCaption(datasetPath, item, keyB64));
-    }
-
-    if (!prompt && defaultCaption) {
-      prompt = defaultCaption;
-      source = 'default_caption';
-    }
-
-    if (!prompt) continue;
-
-    considerCandidate(state, {
-      prompt,
-      datasetPath,
-      mediaPath: item.objectPath,
-      captionPath: item.captionObjectPath,
-      source,
-    });
-  }
-}
-
 function scanDatasetFolder(
   dir: string,
   datasetPath: string,
@@ -169,7 +70,7 @@ function scanDatasetFolder(
     }
 
     if (!entry.isFile()) continue;
-    if (!mediaExtensions.includes(path.extname(name).toLowerCase())) continue;
+    if (!mediaExtensionSet.has(path.extname(name).toLowerCase())) continue;
 
     state.scannedMediaCount += 1;
     const caption = findCaptionForMedia(itemPath, captionExt);
@@ -202,6 +103,13 @@ function scanDatasetFolder(
 async function postCommand(request: Request) {
   try {
     const body = assertGlobalPayload(await readJsonCommand(request));
+    if (Array.isArray(body?.encryptedDatasetKeys) && body.encryptedDatasetKeys.length > 0) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
+    }
+
     const datasets: DatasetPromptRequest[] = [];
     for (const dataset of Array.isArray(body.datasets) ? body.datasets : []) {
       if (!isRecord(dataset) || typeof dataset.folderPath !== 'string') {
@@ -213,9 +121,6 @@ async function postCommand(request: Request) {
         defaultCaption: typeof dataset.defaultCaption === 'string' ? dataset.defaultCaption : undefined,
       });
     }
-    const encryptedDatasetKeys = Array.isArray(body?.encryptedDatasetKeys)
-      ? (body.encryptedDatasetKeys as EncryptedDatasetStartKey[])
-      : [];
 
     if (datasets.length === 0) {
       return Response.json({ error: 'No datasets were provided.' }, { status: 400 });
@@ -223,7 +128,6 @@ async function postCommand(request: Request) {
 
     const { datasetsRoot: rawDatasetsRoot } = await resolveDatasetScope();
     const datasetsRoot = path.resolve(rawDatasetsRoot);
-    const encryptedKeyMap = normalizeEncryptedKeyMap(encryptedDatasetKeys);
     const state: RandomPromptState = {
       selected: null,
       candidateCount: 0,
@@ -239,21 +143,8 @@ async function postCommand(request: Request) {
         continue;
       }
 
-      if (isEncryptedDatasetFolder(datasetPath)) {
-        const keyB64 = getKeyForRequiredDataset(encryptedKeyMap, {
-          path: datasetPath,
-          name: path.basename(datasetPath),
-        });
-        if (!keyB64) {
-          state.skippedDatasets.push(`${datasetPath} (locked encrypted)`);
-          continue;
-        }
-        await scanEncryptedDatasetFolder(
-          datasetPath,
-          keyB64,
-          typeof dataset.defaultCaption === 'string' ? dataset.defaultCaption.trim() : '',
-          state,
-        );
+      if (isObsoleteEncryptedDatasetFolder(datasetPath)) {
+        state.skippedDatasets.push(`${datasetPath} (obsolete encrypted dataset)`);
         continue;
       }
 

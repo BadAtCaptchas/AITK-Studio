@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FilePlus2,
   GripHorizontal,
   Layers3,
   Loader2,
@@ -24,6 +25,7 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  WandSparkles,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
@@ -31,8 +33,6 @@ import { createPortal } from 'react-dom';
 import { apiClient } from '@/utils/api';
 import useRemoteOllamaWorkers from '@/hooks/useRemoteOllamaWorkers';
 import { defaultImageCaptionPrompt } from '@/helpers/captionOptions';
-import { captionObjectPath, decryptEncryptedObjectBlob, randomId } from '@/utils/encryptedDatasets';
-import { buildEncryptedObjectRequestBody } from '@/utils/encryptedObjectMediaCache';
 import {
   addIdeogramLayer,
   addIdeogramElement,
@@ -41,6 +41,7 @@ import {
   arrayToBox,
   boxToRect,
   cloneIdeogramData,
+  createBlankIdeogramCaption,
   deleteIdeogramElement,
   duplicateIdeogramElement,
   moveIdeogramElement,
@@ -54,12 +55,14 @@ import {
   type GeneratedElementBox,
   type IdeogramElementType,
   type NormalizedBox,
+  updateIdeogramBackground,
   updateIdeogramElementBox,
   updateIdeogramElementField,
   updateIdeogramElementPalette,
   updateIdeogramElementType,
   updateIdeogramHighLevelDescription,
   updateIdeogramImagePalette,
+  updateIdeogramStyleDescription,
 } from '@/utils/ideogramCaption';
 import {
   extractPaletteFromImage,
@@ -68,16 +71,26 @@ import {
   paletteColorDistance,
   type ImagePaletteExtraction,
 } from '@/utils/imagePalette';
-import { analyzeCaptionJsonDraft, formatCaptionJsonDraft } from '@/utils/captionJsonWorkspace';
+import {
+  analyzeCaptionJsonDraft,
+  formatCaptionJsonDraft,
+  normalizeCaptionJsonDraft,
+} from '@/utils/captionJsonWorkspace';
 import { resizeOrMoveBox } from '@/utils/annotationGeometry';
 import { AnnotationLayer } from './AnnotationLayer';
 import { AdvancedFilmstrip } from './AdvancedFilmstrip';
-import { BOX_COLORS, DEFAULT_OPENROUTER_BOX_MODEL, MAX_HISTORY, MIN_BOX_SPAN } from './constants';
+import {
+  BOX_COLORS,
+  DEFAULT_OPENROUTER_BOX_MODEL,
+  MAX_HISTORY,
+  MIN_BOX_SPAN,
+  type StudioAutoBoxMode,
+} from './constants';
 import { ImageNavigator } from './ImageNavigator';
 import { CaptionEditorPanel, ObjectDetailsPanel } from './InspectorPanels';
 import { LayersPanel } from './LayersPanel';
 import { RecaptionSettingsModal } from './RecaptionSettingsModal';
-import { EncryptedThumb, PlainThumb, StudioMedia } from './StudioMedia';
+import { PlainThumb, StudioMedia } from './StudioMedia';
 import { StudioToolbar } from './StudioToolbar';
 import { StandaloneBoxDetailsPanel } from './StandaloneBoxDetailsPanel';
 import { StandaloneBoxesPanel } from './StandaloneBoxesPanel';
@@ -90,11 +103,10 @@ import {
   type PaletteSwatch,
 } from './StandaloneImagePalettePanel';
 import { StandaloneJsonWorkspace } from './StandaloneJsonWorkspace';
+import { StandaloneStyleBackgroundPanel } from './StandaloneStyleBackgroundPanel';
 import { ToolRail } from './ToolRail';
 import advancedStyles from './advanced-workspace.module.css';
-import { appendImageSizeFields, createEncryptedImageFormData } from './openRouterMedia';
 import {
-  appendRecaptionFields,
   maxNewTokensForRecaptionOutputFormat,
   modelOptionsForRecaptionProvider,
   nextAutoBoxModelForProvider,
@@ -165,9 +177,11 @@ type CaptionHistoryEntry = {
 const ADVANCED_WORKSPACE_TOOLS = [
   { value: 'boxes', label: 'Boxes', icon: ScanLine },
   { value: 'layers', label: 'Layers', icon: Layers3 },
+  { value: 'style', label: 'Style', icon: Sparkles },
   { value: 'palettes', label: 'Palettes', icon: Palette },
   { value: 'json', label: 'JSON', icon: Braces },
 ] as const;
+type AdvancedWorkspaceMode = (typeof ADVANCED_WORKSPACE_TOOLS)[number]['value'];
 function paletteLayerLabel(element: unknown, index: number) {
   if (typeof element !== 'object' || element === null) return `Layer ${index + 1}`;
   const record = element as Record<string, unknown>;
@@ -206,7 +220,6 @@ function DatasetImageStudioContent({
   items,
   isAutoCaptioning,
   liveCaptionRefresh = false,
-  encryptedKey,
   rootCaption,
   captionAction,
   watcherAction,
@@ -217,16 +230,12 @@ function DatasetImageStudioContent({
   onConvertDatasetToJson,
   onDeleteImages,
   onPlainItemCaptioned,
-  onBulkEncryptedCaptionAction,
-  onSaveEncryptedCaption,
 }: DatasetImageStudioProps) {
   const { workers } = useRemoteOllamaWorkers();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const selectedItem = items[selectedIndex] || null;
   const selectedKey = selectedItem ? itemKey(selectedItem) : '';
-  const hasEncryptedItems = useMemo(() => items.some(item => item.kind === 'encrypted'), [items]);
-
-  const canPersistRecaptionState = !hasEncryptedItems;
+  const canPersistRecaptionState = true;
 
   const recaptionStorageKey = useMemo(
     () => recaptionSettingsStorageKey({ datasetName, datasetPath, workerID }),
@@ -338,12 +347,19 @@ function DatasetImageStudioContent({
   );
   const [recaptionRemoteModelError, setRecaptionRemoteModelError] = useScopedState(remoteModelScope, '');
   const [remoteOllamaWorkerId, setRemoteOllamaWorkerId] = useState('');
+  const [autoBoxMode, setAutoBoxMode] = useState<StudioAutoBoxMode>('redetect_unlocked');
   const [autoBoxRefine, setAutoBoxRefine] = useState(false);
   const [isGeneratingBoxes, setIsGeneratingBoxes] = useState(false);
   const [autoBoxMessage, setAutoBoxMessage] = useScopedState(selectedKey, '');
+  const [overwriteLayerText, setOverwriteLayerText] = useState(false);
+  const [isBatchCaptioningLayers, setIsBatchCaptioningLayers] = useState(false);
+  const [batchLayerCaptionProgress, setBatchLayerCaptionProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
+  const batchLayerCaptionAbortRef = useRef<AbortController | null>(null);
   const [captioningLayerKeys, setCaptioningLayerKeys] = useState<Set<string>>(() => new Set());
   const [layerCaptionMessages, setLayerCaptionMessages] = useState<Record<string, string>>({});
-  const [encryptedProviderConfirmations, setEncryptedProviderConfirmations] = useState<Record<string, boolean>>({});
   const [selectedImageSize, setSelectedImageSize] = useScopedState<ImageSize | null>(selectedKey, null);
   const [hiddenLayerIndexes, setHiddenLayerIndexes] = useScopedState<Set<number>>(selectedKey, () => new Set());
   const [lockedLayerIndexes, setLockedLayerIndexes] = useScopedState<Set<number>>(selectedKey, () => new Set());
@@ -362,7 +378,6 @@ function DatasetImageStudioContent({
   const [isExtractingPalette, setIsExtractingPalette] = useState(false);
   const [paletteExtractionMessage, setPaletteExtractionMessage] = useScopedState(selectedKey, '');
   const [selectedImagePaletteColor, setSelectedImagePaletteColor] = useScopedState<string | null>(selectedKey, null);
-  const [encryptedCaptionPaths, setEncryptedCaptionPaths] = useState<Record<string, string>>({});
   const [storedApprovedKeys, setApprovedKeys] = useScopedState<Set<string>>(approvalStorageKey, () => {
     try {
       const stored: unknown = JSON.parse(window.localStorage.getItem(approvalStorageKey) || '[]');
@@ -382,7 +397,7 @@ function DatasetImageStudioContent({
   const toolsButtonRef = useRef<HTMLButtonElement | null>(null);
   const toolsMenuRef = useRef<HTMLDivElement | null>(null);
   const [autoBoxesPanelOpen, setAutoBoxesPanelOpen] = useState(false);
-  const [advancedMode, setAdvancedMode] = useState<'boxes' | 'layers' | 'palettes' | 'json' | null>(null);
+  const [advancedMode, setAdvancedMode] = useState<AdvancedWorkspaceMode | null>(null);
   const [advancedInspectorOpen, setAdvancedInspectorOpen] = useState(true);
   const advancedCaptionRef = useRef<HTMLElement>(null);
   const [jsonDraft, setJsonDraft] = useState('');
@@ -391,6 +406,7 @@ function DatasetImageStudioContent({
   const [jsonSelectedSectionId, setJsonSelectedSectionId] = useState('elements');
   const [jsonSelectedPath, setJsonSelectedPath] = useState('compositional_deconstruction.elements');
   const saveCaptionRef = useRef<() => Promise<boolean>>(async () => true);
+  const discardOnUnmountRef = useRef(false);
   const isSavingRef = useRef(false);
   const latestCaptionRef = useRef('');
   const savedCaptionRef = useRef('');
@@ -504,21 +520,34 @@ function DatasetImageStudioContent({
   const isPlainTextItem = isPlainTextCaptionItem(selectedItem);
   const canAnnotate = isIdeogram && selectedKind === 'image' && isCaptionLoaded;
   const canConvertDataset = Boolean(datasetPath && onConvertDatasetToJson);
+  const canBootstrapIdeogram =
+    isCaptionLoaded &&
+    selectedKind === 'image' &&
+    !isPlainTextItem &&
+    !(autoBoxProvider === 'remote_ollama' && !remoteOllamaWorkerId) &&
+    !isGeneratingBoxes &&
+    !isBatchCaptioningLayers &&
+    !hasCurrentImageCaptioningLayer &&
+    !isAutoCaptioning;
   const autoBoxDisabledReason = !isCaptionLoaded
     ? 'Load the caption first.'
     : selectedKind !== 'image'
       ? 'Auto Boxes works on images only.'
-      : !isIdeogram
-        ? 'Auto Boxes requires Ideogram JSON.'
-        : selectedItem?.kind === 'encrypted' && !encryptedKey
-          ? 'Unlock the encrypted dataset first.'
+      : isPlainTextItem
+        ? 'Auto Boxes is unavailable on standalone text files.'
+        : !isIdeogram && autoBoxMode !== 'bootstrap_ideogram'
+          ? 'Auto Boxes requires Ideogram JSON (or choose Bootstrap Ideogram + Regions).'
           : autoBoxProvider === 'remote_ollama' && !remoteOllamaWorkerId
             ? 'Select a Remote Ollama endpoint.'
-            : !selectedImageSize
+            : !selectedImageSize && autoBoxMode !== 'bootstrap_ideogram'
               ? 'Image size pending.'
               : '';
   const canGenerateAutoBoxes =
-    !autoBoxDisabledReason && !isGeneratingBoxes && !hasCurrentImageCaptioningLayer && !isAutoCaptioning;
+    !autoBoxDisabledReason &&
+    !isGeneratingBoxes &&
+    !isBatchCaptioningLayers &&
+    !hasCurrentImageCaptioningLayer &&
+    !isAutoCaptioning;
   const selectedLayerHasCaptionTarget = Boolean(selectedBox || layerCaptionTargetText(selectedElement));
   const layerCaptionDisabledReason = !isCaptionLoaded
     ? 'Load the caption first.'
@@ -526,17 +555,15 @@ function DatasetImageStudioContent({
       ? 'Caption Layer works on images only.'
       : !isIdeogram
         ? 'Caption Layer requires Ideogram JSON.'
-        : selectedItem?.kind === 'encrypted' && !encryptedKey
-          ? 'Unlock the encrypted dataset first.'
-          : autoBoxProvider === 'remote_ollama' && !remoteOllamaWorkerId
-            ? 'Select a Remote Ollama endpoint.'
-            : !selectedImageSize
-              ? 'Image size pending.'
-              : !selectedElement || selectedElementIndex == null
-                ? 'Select a layer.'
-                : !selectedLayerHasCaptionTarget
-                  ? 'Add a layer label or draw a box first.'
-                  : '';
+        : autoBoxProvider === 'remote_ollama' && !remoteOllamaWorkerId
+          ? 'Select a Remote Ollama endpoint.'
+          : !selectedImageSize
+            ? 'Image size pending.'
+            : !selectedElement || selectedElementIndex == null
+              ? 'Select a layer.'
+              : !selectedLayerHasCaptionTarget
+                ? 'Add a layer label or draw a box first.'
+                : '';
   const canCaptionSelectedLayer =
     !layerCaptionDisabledReason && !selectedLayerIsCaptioning && !isGeneratingBoxes && !isAutoCaptioning;
   const canRecaptionSelectedImage =
@@ -566,11 +593,9 @@ function DatasetImageStudioContent({
       ? 'This asset uses a plain-text caption.'
       : isAutoCaptioning
         ? 'Dataset auto-captioning is editing this caption.'
-        : selectedItem?.kind === 'encrypted' && !encryptedKey
-          ? 'Unlock the encrypted dataset before editing JSON.'
-          : isSaving
-            ? 'Wait for the current save to finish.'
-            : '';
+        : isSaving
+          ? 'Wait for the current save to finish.'
+          : '';
   const jsonWorkspaceDisabled = Boolean(jsonWorkspaceDisabledReason);
   const hasPendingRecaptions = isRecaptioning || recaptionQueue.length > 0;
   const canQueueSelectedRecaption =
@@ -593,7 +618,16 @@ function DatasetImageStudioContent({
   );
   useEffect(() => {
     latestCaptionRef.current = captionText;
+    discardOnUnmountRef.current = false;
   }, [captionText]);
+  useEffect(() => {
+    discardOnUnmountRef.current = false;
+  }, [jsonDraft, selectedKey]);
+  useEffect(() => {
+    return () => {
+      batchLayerCaptionAbortRef.current?.abort();
+    };
+  }, [selectedKey]);
   useEffect(() => {
     recaptionSystemPromptRef.current = recaptionSystemPrompt;
   }, [recaptionSystemPrompt]);
@@ -609,15 +643,6 @@ function DatasetImageStudioContent({
   useEffect(() => {
     purgeLegacyPersistedRecaptionQueues();
   }, []);
-  useEffect(() => {
-    if (!hasEncryptedItems || typeof window === 'undefined') return;
-    try {
-      if (recaptionQueueStorageKeyValue) window.localStorage.removeItem(recaptionQueueStorageKeyValue);
-      if (recaptionStorageKey) window.localStorage.removeItem(recaptionStorageKey);
-    } catch {
-      // Blocked browser storage must not block encrypted editing; no content is persisted here.
-    }
-  }, [hasEncryptedItems, recaptionQueueStorageKeyValue, recaptionStorageKey]);
   if (!queueRestored && items.length > 0) {
     setQueueRestored(true);
     if (canPersistRecaptionState && persistedQueue) {
@@ -697,7 +722,11 @@ function DatasetImageStudioContent({
       const shouldLeave = window.confirm(
         'You have unapplied or unsaved caption changes. Leave Caption Studio and discard them?',
       );
-      if (!shouldLeave) event.preventDefault();
+      if (shouldLeave) {
+        discardOnUnmountRef.current = true;
+      } else {
+        event.preventDefault();
+      }
     };
     if (navigation) {
       navigation.addEventListener('navigate', confirmTraversal);
@@ -707,7 +736,11 @@ function DatasetImageStudioContent({
       const shouldLeave = window.confirm(
         'You have unapplied or unsaved caption changes. Leave Caption Studio and discard them?',
       );
-      if (!shouldLeave) window.history.forward();
+      if (shouldLeave) {
+        discardOnUnmountRef.current = true;
+      } else {
+        window.history.forward();
+      }
     };
     window.addEventListener('popstate', restoreAfterCancelledTraversal);
     return () => window.removeEventListener('popstate', restoreAfterCancelledTraversal);
@@ -733,7 +766,10 @@ function DatasetImageStudioContent({
       const shouldLeave = window.confirm(
         'You have unapplied or unsaved caption changes. Leave Caption Studio and discard them?',
       );
-      if (shouldLeave) return;
+      if (shouldLeave) {
+        discardOnUnmountRef.current = true;
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
     };
@@ -987,36 +1023,18 @@ function DatasetImageStudioContent({
     },
     [canPersistRecaptionState, recaptionStorageKey, setHasRecaptionSettingsForDataset],
   );
-  const readCaptionForItem = useCallback(
-    async (item: DatasetStudioItem, signal?: AbortSignal) => {
-      let text = '';
-      if (item.kind === 'plain') {
-        const direct = isPlainTextCaptionItem(item);
-        const response = await apiClient.post(
-          '/api/caption/get',
-          {
-            imgPath: item.path,
-            ...(direct ? { direct: true } : {}),
-          },
-          signal ? { signal } : undefined,
-        );
-        text = captionResponseToText(response.data);
-      } else if (encryptedKey) {
-        const captionPath = item.item.captionObjectPath;
-        if (captionPath) {
-          const response = await apiClient.post(
-            '/api/datasets/encrypted/object',
-            buildEncryptedObjectRequestBody({ datasetName, workerID, objectPath: captionPath }),
-            { responseType: 'blob', ...(signal ? { signal } : {}) },
-          );
-          const decrypted = await decryptEncryptedObjectBlob(encryptedKey, captionPath, response.data as Blob);
-          text = new TextDecoder().decode(decrypted);
-        }
-      }
-      return text;
-    },
-    [datasetName, encryptedKey, workerID],
-  );
+  const readCaptionForItem = useCallback(async (item: DatasetStudioItem, signal?: AbortSignal) => {
+    const direct = isPlainTextCaptionItem(item);
+    const response = await apiClient.post(
+      '/api/caption/get',
+      {
+        imgPath: item.path,
+        ...(direct ? { direct: true } : {}),
+      },
+      signal ? { signal } : undefined,
+    );
+    return captionResponseToText(response.data);
+  }, []);
   useEffect(() => {
     const activeKeys = new Set(items.map(itemKey));
     for (const key of captionCache.keys()) if (!activeKeys.has(key)) captionCache.delete(key);
@@ -1151,11 +1169,6 @@ function DatasetImageStudioContent({
     setSavedCaption,
     setIsCaptionLoaded,
   ]);
-  useEffect(() => {
-    if (!isAutoCaptioning || !encryptedKey || !onRefresh) return;
-    const interval = window.setInterval(() => onRefresh(), 5000);
-    return () => window.clearInterval(interval);
-  }, [encryptedKey, isAutoCaptioning, onRefresh]);
   if (isIdeogram && selectedElementIndex != null && !captionParse.elements[selectedElementIndex])
     setSelectedElementIndex(null);
   const elementCount = captionParse.kind === 'ideogram' ? captionParse.elements.length : 0;
@@ -1176,19 +1189,15 @@ function DatasetImageStudioContent({
       const draftAtStart =
         selectedKeyRef.current === targetKey ? latestCaptionRef.current : captionCache.get(targetKey)?.caption;
       const value = isPlainTextCaptionItem(targetItem) ? captionValue : captionValue.trim();
-      if (targetItem.kind === 'plain') {
-        const response = await apiClient.post('/api/img/caption', {
-          imgPath: targetItem.path,
-          caption: value,
-          direct: isPlainTextCaptionItem(targetItem),
-        });
-        onPlainItemCaptioned?.(
-          targetItem.path,
-          typeof response.data?.captioned_at === 'string' ? response.data.captioned_at : null,
-        );
-      } else {
-        throw new Error('ENCRYPTED_DATASET_MIGRATION_REQUIRED: Decrypt this dataset before editing captions.');
-      }
+      const response = await apiClient.post('/api/img/caption', {
+        imgPath: targetItem.path,
+        caption: value,
+        direct: isPlainTextCaptionItem(targetItem),
+      });
+      onPlainItemCaptioned?.(
+        targetItem.path,
+        typeof response.data?.captioned_at === 'string' ? response.data.captioned_at : null,
+      );
       const currentDraft =
         selectedKeyRef.current === targetKey ? latestCaptionRef.current : captionCache.get(targetKey)?.caption;
       const caption = currentDraft !== undefined && currentDraft !== draftAtStart ? currentDraft : value;
@@ -1199,15 +1208,7 @@ function DatasetImageStudioContent({
       }
       writeCaptionCache(targetKey, { caption, saved: value, loaded: true });
     },
-    [
-      encryptedCaptionPaths,
-      encryptedKey,
-      onPlainItemCaptioned,
-      onSaveEncryptedCaption,
-      writeCaptionCache,
-      setCaptionText,
-      setSavedCaption,
-    ],
+    [onPlainItemCaptioned, writeCaptionCache, setCaptionText, setSavedCaption],
   );
   const saveCaption = useCallback(
     async (captionOverride?: string) => {
@@ -1248,51 +1249,30 @@ function DatasetImageStudioContent({
         if (!settings.model.trim()) throw new Error('Select a model before recaptioning.');
         if (settings.provider === 'remote_ollama' && !settings.remoteWorkerId)
           throw new Error('Select a Remote Ollama endpoint.');
-        if (item.kind === 'encrypted' && !encryptedKey) throw new Error('Unlock the encrypted dataset first.');
         const requestExistingCaption = existingCaption ?? (await readCaptionForItem(item));
-        let response;
-        if (item.kind === 'plain') {
-          response = await apiClient.post(
-            '/api/datasets/recaption-single',
-            {
-              imgPath: item.path,
-              provider: settings.provider,
-              model: settings.model,
-              outputFormat: settings.outputFormat,
-              prompt: settings.prompt,
-              systemPrompt: settings.systemPrompt,
-              existingCaption: requestExistingCaption,
-              datasetName,
-              worker_id: workerID,
-              remoteWorkerId: settings.remoteWorkerId,
-              maxNewTokens: settings.maxNewTokens,
-            },
-            { timeout: 0 },
-          );
-        } else {
-          if (!encryptedKey) throw new Error('Unlock the encrypted dataset first.');
-          if (
-            !encryptedProviderConfirmations['recaption:' + settings.provider] &&
-            !window.confirm(
-              'Recaption will send this decrypted image to ' + providerLabel(settings.provider) + '. Continue?',
-            )
-          )
-            throw new Error('Recaption canceled.');
-          const formData = await createEncryptedImageFormData({ datasetName, workerID, encryptedKey, item: item.item });
-          appendRecaptionFields(formData, settings, requestExistingCaption, datasetName);
-          response = await apiClient.post('/api/datasets/recaption-single', formData, {
-            headers: { 'Content-Type': 'multipart/form-data' },
-            timeout: 0,
-          });
-        }
+        const response = await apiClient.post(
+          '/api/datasets/recaption-single',
+          {
+            imgPath: item.path,
+            provider: settings.provider,
+            model: settings.model,
+            outputFormat: settings.outputFormat,
+            prompt: settings.prompt,
+            systemPrompt: settings.systemPrompt,
+            existingCaption: requestExistingCaption,
+            datasetName,
+            worker_id: workerID,
+            remoteWorkerId: settings.remoteWorkerId,
+            maxNewTokens: settings.maxNewTokens,
+          },
+          { timeout: 0 },
+        );
         const caption = String(response.data?.caption || '').trim();
         if (!caption) throw new Error('Recaption returned an empty caption.');
         return caption;
       };
       return requestCaption()
         .then(async caption => {
-          if (item.kind === 'encrypted')
-            setEncryptedProviderConfirmations(previous => ({ ...previous, ['recaption:' + settings.provider]: true }));
           if (selectedKeyRef.current === key) {
             setUndoStack(previous => [
               ...previous.slice(Math.max(0, previous.length - MAX_HISTORY + 1)),
@@ -1320,8 +1300,6 @@ function DatasetImageStudioContent({
     [
       captureHistoryEntry,
       datasetName,
-      encryptedKey,
-      encryptedProviderConfirmations,
       readCaptionForItem,
       saveCaptionForItem,
       workerID,
@@ -1353,13 +1331,8 @@ function DatasetImageStudioContent({
       setIsRecaptionModalOpen(true);
       return;
     }
-    if (selectedItem.kind === 'encrypted' && !encryptedKey) {
-      setRecaptionMessage('Unlock the encrypted dataset first.');
-      setIsRecaptionModalOpen(true);
-      return;
-    }
     const entry: RecaptionQueueEntry = {
-      id: randomId(),
+      id: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
       item: selectedItem,
       key: selectedKey,
       name: selectedName,
@@ -1375,7 +1348,6 @@ function DatasetImageStudioContent({
     canRecaptionSelectedImage,
     captionText,
     currentRecaptionSettings,
-    encryptedKey,
     persistRecaptionSettingsForDataset,
     selectedItem,
     selectedKey,
@@ -1397,6 +1369,7 @@ function DatasetImageStudioContent({
   }, [hasRecaptionSettingsForDataset, queueSelectedRecaption]);
   useEffect(() => {
     return () => {
+      if (discardOnUnmountRef.current) return;
       void saveCaptionRef.current();
     };
   }, []);
@@ -1441,7 +1414,7 @@ function DatasetImageStudioContent({
     persistApprovedKeys(next);
   }, [approvedKeys, isCaptionLoaded, persistApprovedKeys, saveCaption, selectedKey]);
   const openAdvancedMode = useCallback(
-    (mode: 'boxes' | 'layers' | 'palettes' | 'json') => {
+    (mode: AdvancedWorkspaceMode) => {
       if (mode === 'json') {
         const currentCaption = latestCaptionRef.current;
         setJsonDraft(currentCaption);
@@ -1611,45 +1584,36 @@ function DatasetImageStudioContent({
         return { action: request.action, found: 0, affected: 0 };
       }
       if (!(await saveCaption())) throw new Error('Save the current caption before running bulk actions.');
-      const firstItem = request.matches[0]?.item;
-      let result: BulkCaptionActionResult;
-      if (firstItem?.kind === 'encrypted') {
-        if (!onBulkEncryptedCaptionAction) {
-          throw new Error('Encrypted bulk actions are not available for this dataset.');
-        }
-        result = await onBulkEncryptedCaptionAction(request);
-      } else {
-        const plainImgPaths = request.matches.flatMap(match => (match.item.kind === 'plain' ? [match.item.path] : []));
-        const response = await apiClient.post('/api/datasets/caption-bulk', {
-          datasetName,
-          worker_id: workerID,
-          action: request.action,
-          query: request.query,
-          matchMode: request.matchMode,
-          destinationName: request.destinationName,
-          imgPaths: plainImgPaths,
-        });
-        const data = response.data || {};
-        result = {
-          action: request.action,
-          found: Number(data.found || 0),
-          affected: Number(data.affected || 0),
-          deleted: data.deleted,
-          moved: data.moved,
-          updated: data.updated,
-          removedWords: data.removedWords,
-          destinationName: data.destinationName,
-          updatedCaptions: data.updatedCaptions,
-          removedKeys: Array.isArray(data.removedPaths) ? data.removedPaths : undefined,
-        };
-      }
+      const plainImgPaths = request.matches.map(match => match.item.path);
+      const response = await apiClient.post('/api/datasets/caption-bulk', {
+        datasetName,
+        worker_id: workerID,
+        action: request.action,
+        query: request.query,
+        matchMode: request.matchMode,
+        destinationName: request.destinationName,
+        imgPaths: plainImgPaths,
+      });
+      const data = response.data || {};
+      const result: BulkCaptionActionResult = {
+        action: request.action,
+        found: Number(data.found || 0),
+        affected: Number(data.affected || 0),
+        deleted: data.deleted,
+        moved: data.moved,
+        updated: data.updated,
+        removedWords: data.removedWords,
+        destinationName: data.destinationName,
+        updatedCaptions: data.updatedCaptions,
+        removedKeys: Array.isArray(data.removedPaths) ? data.removedPaths : undefined,
+      };
       applyBulkCaptionResult(result);
       if (request.action === 'delete' || request.action === 'move') {
         onRefresh?.();
       }
       return result;
     },
-    [applyBulkCaptionResult, datasetName, onBulkEncryptedCaptionAction, onRefresh, saveCaption, workerID],
+    [applyBulkCaptionResult, datasetName, onRefresh, saveCaption, workerID],
   );
   const mutateCaption = useCallback(
     (mutator: (data: Record<string, any>) => void, nextSelectedElementIndex?: number | null) => {
@@ -1715,24 +1679,74 @@ function DatasetImageStudioContent({
       return next;
     });
   }, []);
-  const handleGenerateAutoBoxes = useCallback(async () => {
-    if (!selectedItem || autoBoxDisabledReason || isGeneratingBoxes) return;
-    const requestCaption = captionText;
-    const requestKey = selectedKey;
-    const imageWidth = selectedImageSize?.width || null;
-    const imageHeight = selectedImageSize?.height || null;
-    setIsGeneratingBoxes(true);
-    setAutoBoxMessage('');
-    try {
-      let response;
-      if (selectedItem.kind === 'plain') {
-        response = await apiClient.post(
+  const replaceCaptionWithHistory = useCallback(
+    (nextCaption: string) => {
+      if (nextCaption !== captionText) {
+        setUndoStack(previous => [
+          ...previous.slice(Math.max(0, previous.length - MAX_HISTORY + 1)),
+          captureHistoryEntry(captionText),
+        ]);
+        setRedoStack([]);
+        latestCaptionRef.current = nextCaption;
+        setCaptionText(nextCaption);
+      }
+      setJsonDraft(nextCaption);
+      setJsonDraftBaseCaption(nextCaption);
+      setJsonDraftKey(selectedKey);
+      return nextCaption;
+    },
+    [captionText, captureHistoryEntry, selectedKey, setCaptionText],
+  );
+  const handleCreateBlankIdeogram = useCallback(() => {
+    if (!isCaptionLoaded || isPlainTextItem || selectedKind !== 'image') return;
+    const blank = serializeIdeogramCaption(createBlankIdeogramCaption(captionText.trim()));
+    replaceCaptionWithHistory(blank);
+    setSelectedElementIndex(null);
+    setAutoBoxMessage('Created blank Ideogram 4 JSON scaffold.');
+  }, [captionText, isCaptionLoaded, isPlainTextItem, replaceCaptionWithHistory, selectedKind, setAutoBoxMessage]);
+  const handleUpdateStyleDescription = useCallback(
+    (patch: { medium?: string; aesthetics?: string; lighting?: string; photo?: string; art_style?: string }) => {
+      mutateCaption(data => updateIdeogramStyleDescription(data, patch));
+    },
+    [mutateCaption],
+  );
+  const handleUpdateBackground = useCallback(
+    (nextBackground: string) => {
+      mutateCaption(data => updateIdeogramBackground(data, nextBackground));
+    },
+    [mutateCaption],
+  );
+  const handleNormalizeCurrentCaptionSchema = useCallback(() => {
+    const normalized = normalizeCaptionJsonDraft(captionText, selectedImageSize ?? undefined);
+    if (!normalized.ok) return;
+    replaceCaptionWithHistory(normalized.value);
+  }, [captionText, replaceCaptionWithHistory, selectedImageSize]);
+  const handleGenerateAutoBoxes = useCallback(
+    async (modeOverride?: StudioAutoBoxMode) => {
+      const effectiveMode: StudioAutoBoxMode = modeOverride ?? autoBoxMode;
+      if (!selectedItem || isGeneratingBoxes || isBatchCaptioningLayers) return;
+      if (effectiveMode === 'bootstrap_ideogram') {
+        if (!canBootstrapIdeogram) return;
+      } else if (autoBoxDisabledReason) {
+        return;
+      }
+      const requestCaption = captionText;
+      const requestKey = selectedKey;
+      const imageWidth = selectedImageSize?.width || null;
+      const imageHeight = selectedImageSize?.height || null;
+      const lockedSnapshot = [...lockedLayerIndexes];
+      setIsGeneratingBoxes(true);
+      setAutoBoxMessage('');
+      try {
+        const response = await apiClient.post(
           '/api/datasets/auto-boxes',
           {
             imgPath: selectedItem.path,
             caption: requestCaption,
             provider: autoBoxProvider,
             model: autoBoxModel,
+            mode: effectiveMode,
+            lockedElementIndexes: lockedSnapshot,
             remoteWorkerId: remoteOllamaWorkerId,
             refine: autoBoxRefine,
             imageWidth,
@@ -1740,225 +1754,336 @@ function DatasetImageStudioContent({
           },
           { timeout: 0 },
         );
-      } else {
-        if (!encryptedKey) throw new Error('Unlock the encrypted dataset first.');
-        if (!encryptedProviderConfirmations[autoBoxProvider]) {
-          const confirmed = window.confirm(
-            `Auto Boxes will send this decrypted image to ${autoBoxProviderLabel} to generate bounding boxes. Continue?`,
-          );
-          if (!confirmed) {
-            setAutoBoxMessage('Auto Boxes canceled.');
-            return;
+        if (selectedKeyRef.current !== requestKey || latestCaptionRef.current !== requestCaption) {
+          setAutoBoxMessage('Caption changed while Auto Boxes was running. Rerun Auto Boxes to apply fresh boxes.');
+          return;
+        }
+        const bootstrapped =
+          typeof response.data?.bootstrappedCaption === 'string' ? response.data.bootstrappedCaption.trim() : '';
+        if (bootstrapped) {
+          const parsedBootstrapped = parseIdeogramCaption(bootstrapped, selectedImageSize ?? undefined);
+          if (parsedBootstrapped.kind !== 'ideogram') {
+            throw new Error(`${autoBoxProviderLabel} did not return valid Ideogram JSON.`);
           }
-          setEncryptedProviderConfirmations(previous => ({ ...previous, [autoBoxProvider]: true }));
+          const data = cloneIdeogramData(parsedBootstrapped.data);
+          const bootElementCount = parsedBootstrapped.elements.length;
+          const bootPatches =
+            bootElementCount > 0
+              ? normalizeGeneratedBoxPatches({ boxes: response.data?.boxes }, bootElementCount, 2)
+              : [];
+          const bootGenerated = normalizeGeneratedElementBoxes(
+            { generatedElements: response.data?.generatedElements },
+            2,
+            20,
+          );
+          if (bootPatches.length > 0) {
+            applyGeneratedBoxPatches(data, bootPatches as GeneratedBoxPatch[]);
+          }
+          if (bootGenerated.length > 0) {
+            appendGeneratedIdeogramElements(data, bootGenerated as GeneratedElementBox[]);
+          }
+          const currentPalette = normalizeIdeogramColorPalette(data?.style_description?.color_palette, 16);
+          if (currentPalette.length === 0 && paletteImageElement) {
+            try {
+              const extraction = extractPaletteFromImage(paletteImageElement, 8);
+              const extractedColors = extraction.swatches.map(swatch => swatch.color);
+              if (extractedColors.length > 0) {
+                updateIdeogramImagePalette(data, extractedColors);
+              }
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+          const serialized = serializeIdeogramCaption(data, selectedImageSize ?? undefined);
+          replaceCaptionWithHistory(serialized);
+          const reparsed = parseIdeogramCaption(serialized, selectedImageSize ?? undefined);
+          const totalElements = reparsed.kind === 'ideogram' ? reparsed.elements.length : 0;
+          setSelectedElementIndex(totalElements > 0 ? 0 : null);
+          setHiddenLayerIndexes(new Set());
+          setLockedLayerIndexes(new Set());
+          setAutoBoxMessage(
+            `Bootstrapped Ideogram 4 JSON with ${totalElements} region${totalElements === 1 ? '' : 's'}.`,
+          );
+          return;
         }
-        const formData = await createEncryptedImageFormData({
-          datasetName,
-          workerID,
-          encryptedKey,
-          item: selectedItem.item,
-        });
-        formData.append('caption', requestCaption);
-        formData.append('provider', autoBoxProvider);
-        formData.append('model', autoBoxModel);
-        formData.append('remoteWorkerId', remoteOllamaWorkerId);
-        formData.append('refine', autoBoxRefine ? 'true' : 'false');
-        appendImageSizeFields(formData, imageWidth, imageHeight);
-        response = await apiClient.post('/api/datasets/auto-boxes', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 0,
-        });
-      }
-      if (selectedKeyRef.current !== requestKey || latestCaptionRef.current !== requestCaption) {
-        setAutoBoxMessage('Caption changed while Auto Boxes was running. Rerun Auto Boxes to apply fresh boxes.');
-        return;
-      }
-      const elementCount = captionParse.kind === 'ideogram' ? captionParse.elements.length : 0;
-      const patches =
-        elementCount > 0 ? normalizeGeneratedBoxPatches({ boxes: response.data?.boxes }, elementCount, 2) : [];
-      const generatedElements =
-        elementCount === 0
-          ? normalizeGeneratedElementBoxes({ generatedElements: response.data?.generatedElements }, 2, 20)
-          : [];
-      if (patches.length === 0 && generatedElements.length === 0) {
-        throw new Error(`${autoBoxProviderLabel} did not return any usable boxes.`);
-      }
-      let appliedCount = 0;
-      const nextSelection =
-        generatedElements.length > 0 ? elementCount : (selectedElementIndex ?? patches[0]?.elementIndex ?? null);
-      mutateCaption(data => {
-        if (generatedElements.length > 0) {
-          const result = appendGeneratedIdeogramElements(data, generatedElements as GeneratedElementBox[]);
-          appliedCount = result.count;
-        } else {
-          appliedCount = applyGeneratedBoxPatches(data, patches as GeneratedBoxPatch[]);
+
+        const elementCount = captionParse.kind === 'ideogram' ? captionParse.elements.length : 0;
+        const lockedSet = new Set(lockedSnapshot);
+        const patches =
+          elementCount > 0
+            ? normalizeGeneratedBoxPatches({ boxes: response.data?.boxes }, elementCount, 2).filter(
+                patch => !lockedSet.has(patch.elementIndex),
+              )
+            : [];
+        const generatedElements =
+          elementCount === 0 || effectiveMode === 'discover_additional'
+            ? normalizeGeneratedElementBoxes({ generatedElements: response.data?.generatedElements }, 2, 20)
+            : [];
+        if (patches.length === 0 && generatedElements.length === 0) {
+          throw new Error(
+            effectiveMode === 'discover_additional'
+              ? `${autoBoxProviderLabel} did not find any additional unboxed regions.`
+              : `${autoBoxProviderLabel} did not return any usable boxes.`,
+          );
         }
-      }, nextSelection);
-      const count = appliedCount || patches.length || generatedElements.length;
-      setAutoBoxMessage(`${count} box${count === 1 ? '' : 'es'} ${response.data?.refined ? 'refined' : 'generated'}.`);
-    } catch (error) {
-      console.error('Auto Boxes failed:', error);
-      setAutoBoxMessage(responseErrorMessage(error, 'Auto Boxes failed. Please try again.'));
-    } finally {
-      setIsGeneratingBoxes(false);
-    }
-  }, [
-    autoBoxDisabledReason,
-    autoBoxProvider,
-    autoBoxProviderLabel,
-    autoBoxModel,
-    autoBoxRefine,
-    captionParse,
-    captionText,
-    datasetName,
-    encryptedKey,
-    encryptedProviderConfirmations,
-    isGeneratingBoxes,
-    mutateCaption,
-    remoteOllamaWorkerId,
-    selectedElementIndex,
-    selectedImageSize,
-    selectedItem,
-    selectedKey,
-    workerID,
-    setAutoBoxMessage,
-  ]);
-  const handleCaptionSelectedLayer = useCallback(async () => {
-    if (
-      !selectedItem ||
-      layerCaptionDisabledReason ||
-      selectedLayerIsCaptioning ||
-      selectedElementIndex == null ||
-      !selectedElement
-    ) {
-      return;
-    }
-    const requestCaption = captionText;
-    const requestKey = selectedKey;
-    const requestElementIndex = selectedElementIndex;
-    const requestLayerKey = layerCaptionRequestKey(requestKey, requestElementIndex);
-    const requestElement = selectedElement;
-    const requestHadBox = Boolean(selectedBox);
-    const imageWidth = selectedImageSize?.width || null;
-    const imageHeight = selectedImageSize?.height || null;
-    setLayerCaptioningForKey(requestLayerKey, true);
-    setLayerCaptionMessageForKey(requestLayerKey, '');
-    try {
-      let response;
-      if (selectedItem.kind === 'plain') {
-        response = await apiClient.post(
+        let appliedCount = 0;
+        const nextSelection =
+          generatedElements.length > 0 ? elementCount : (selectedElementIndex ?? patches[0]?.elementIndex ?? null);
+        mutateCaption(data => {
+          if (patches.length > 0) {
+            appliedCount += applyGeneratedBoxPatches(data, patches as GeneratedBoxPatch[]);
+          }
+          if (generatedElements.length > 0) {
+            const result = appendGeneratedIdeogramElements(data, generatedElements as GeneratedElementBox[]);
+            appliedCount += result.count;
+          }
+        }, nextSelection);
+        const count = appliedCount || patches.length || generatedElements.length;
+        setAutoBoxMessage(
+          effectiveMode === 'discover_additional'
+            ? `Discovered ${count} additional region${count === 1 ? '' : 's'}.`
+            : `${count} box${count === 1 ? '' : 'es'} ${response.data?.refined ? 'refined' : 'generated'}.`,
+        );
+      } catch (error) {
+        console.error('Auto Boxes failed:', error);
+        setAutoBoxMessage(responseErrorMessage(error, 'Auto Boxes failed. Please try again.'));
+      } finally {
+        setIsGeneratingBoxes(false);
+      }
+    },
+    [
+      autoBoxDisabledReason,
+      autoBoxMode,
+      autoBoxModel,
+      autoBoxProvider,
+      autoBoxProviderLabel,
+      autoBoxRefine,
+      canBootstrapIdeogram,
+      captionParse,
+      captionText,
+      isBatchCaptioningLayers,
+      isGeneratingBoxes,
+      lockedLayerIndexes,
+      mutateCaption,
+      paletteImageElement,
+      remoteOllamaWorkerId,
+      replaceCaptionWithHistory,
+      selectedElementIndex,
+      selectedImageSize,
+      selectedItem,
+      selectedKey,
+      setAutoBoxMessage,
+      setHiddenLayerIndexes,
+      setLockedLayerIndexes,
+    ],
+  );
+  const captionSingleLayerByIndex = useCallback(
+    async (targetElementIndex: number, signal?: AbortSignal): Promise<boolean> => {
+      if (!selectedItem || lockedLayerIndexes.has(targetElementIndex)) return false;
+      const requestCaption = latestCaptionRef.current;
+      const requestKey = selectedKeyRef.current;
+      const parsedSnapshot = parseIdeogramCaption(requestCaption, selectedImageSize ?? undefined);
+      if (parsedSnapshot.kind !== 'ideogram') return false;
+      const requestElement = parsedSnapshot.elements[targetElementIndex] ?? null;
+      if (!requestElement) return false;
+      const requestBox = parsedSnapshot.boxes.find(box => box.elementIndex === targetElementIndex) ?? null;
+      if (!requestBox && !layerCaptionTargetText(requestElement)) return false;
+
+      const requestLayerKey = layerCaptionRequestKey(requestKey, targetElementIndex);
+      const requestHadBox = Boolean(requestBox);
+      const imageWidth = selectedImageSize?.width || null;
+      const imageHeight = selectedImageSize?.height || null;
+      setLayerCaptioningForKey(requestLayerKey, true);
+      setLayerCaptionMessageForKey(requestLayerKey, '');
+      try {
+        const response = await apiClient.post(
           '/api/datasets/layer-caption',
           {
             imgPath: selectedItem.path,
             caption: requestCaption,
-            elementIndex: requestElementIndex,
+            elementIndex: targetElementIndex,
             provider: autoBoxProvider,
             model: autoBoxModel,
             remoteWorkerId: remoteOllamaWorkerId,
             imageWidth,
             imageHeight,
           },
-          { timeout: 0 },
+          { timeout: 0, signal },
         );
-      } else {
-        if (!encryptedKey) throw new Error('Unlock the encrypted dataset first.');
-        if (!encryptedProviderConfirmations[autoBoxProvider]) {
-          const confirmed = window.confirm(
-            `Caption Layer will send this decrypted image to ${autoBoxProviderLabel} to caption the selected layer. Continue?`,
-          );
-          if (!confirmed) {
-            setLayerCaptionMessageForKey(requestLayerKey, 'Caption Layer canceled.');
-            return;
+        if (signal?.aborted || selectedKeyRef.current !== requestKey) {
+          return false;
+        }
+        const latestParsed = parseIdeogramCaption(latestCaptionRef.current, selectedImageSize ?? undefined);
+        const currentElement =
+          latestParsed.kind === 'ideogram' ? (latestParsed.elements[targetElementIndex] ?? null) : null;
+        if (!pendingCaptionLayerStillMatches(currentElement, requestElement)) {
+          setLayerCaptionMessageForKey(requestLayerKey, 'Layer changed while Caption Layer was running. Rerun it.');
+          return false;
+        }
+        const desc = typeof response.data?.desc === 'string' ? response.data.desc.trim() : '';
+        const text = typeof response.data?.text === 'string' ? response.data.text.trim() : '';
+        const colorPalette = Array.isArray(response.data?.color_palette)
+          ? response.data.color_palette.flatMap((color: unknown) => {
+              const normalized = normalizeHexColor(color);
+              return normalized ? [normalized] : [];
+            })
+          : [];
+        const currentHasBox = Boolean(arrayToBox(currentElement?.bbox));
+        const generatedBox = currentHasBox ? null : arrayToBox(response.data?.bbox);
+        if (!desc) throw new Error(`${autoBoxProviderLabel} did not return a usable layer caption.`);
+        if (!currentHasBox && !generatedBox) {
+          throw new Error(`${autoBoxProviderLabel} did not return a usable layer box.`);
+        }
+        const currentTextTrimmed = String(currentElement?.text || '').trim();
+        const isPlaceholderText =
+          !currentTextTrimmed ||
+          currentTextTrimmed.toUpperCase() === 'NEW TEXT' ||
+          currentTextTrimmed.toUpperCase() === 'TEXT';
+        const updated = mutateLatestCaption(data => {
+          updateIdeogramElementField(data, targetElementIndex, 'desc', desc);
+          if (requestElement?.type === 'text' && text && (overwriteLayerText || isPlaceholderText)) {
+            updateIdeogramElementField(data, targetElementIndex, 'text', text);
           }
-          setEncryptedProviderConfirmations(previous => ({ ...previous, [autoBoxProvider]: true }));
-        }
-        const formData = await createEncryptedImageFormData({
-          datasetName,
-          workerID,
-          encryptedKey,
-          item: selectedItem.item,
+          if (!currentHasBox && generatedBox) {
+            updateIdeogramElementBox(data, targetElementIndex, generatedBox);
+          }
+          if (colorPalette.length > 0) {
+            updateIdeogramElementPalette(data, targetElementIndex, colorPalette);
+          }
         });
-        formData.append('caption', requestCaption);
-        formData.append('elementIndex', String(requestElementIndex));
-        formData.append('provider', autoBoxProvider);
-        formData.append('model', autoBoxModel);
-        formData.append('remoteWorkerId', remoteOllamaWorkerId);
-        appendImageSizeFields(formData, imageWidth, imageHeight);
-        response = await apiClient.post('/api/datasets/layer-caption', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-          timeout: 0,
-        });
+        setLayerCaptionMessageForKey(
+          requestLayerKey,
+          updated ? (requestHadBox || currentHasBox ? 'Layer caption updated.' : 'Layer caption and box updated.') : '',
+        );
+        return updated;
+      } catch (error) {
+        if (signal?.aborted) return false;
+        console.error('Caption Layer failed:', error);
+        setLayerCaptionMessageForKey(
+          requestLayerKey,
+          responseErrorMessage(error, 'Caption Layer failed. Please try again.'),
+        );
+        return false;
+      } finally {
+        setLayerCaptioningForKey(requestLayerKey, false);
       }
-      if (selectedKeyRef.current !== requestKey) {
-        return;
-      }
-      const latestParsed = parseIdeogramCaption(latestCaptionRef.current, selectedImageSize ?? undefined);
-      const currentElement =
-        latestParsed.kind === 'ideogram' ? (latestParsed.elements[requestElementIndex] ?? null) : null;
-      if (!pendingCaptionLayerStillMatches(currentElement, requestElement)) {
-        setLayerCaptionMessageForKey(requestLayerKey, 'Layer changed while Caption Layer was running. Rerun it.');
-        return;
-      }
-      const desc = typeof response.data?.desc === 'string' ? response.data.desc.trim() : '';
-      const text = typeof response.data?.text === 'string' ? response.data.text.trim() : '';
-      const colorPalette = Array.isArray(response.data?.color_palette)
-        ? response.data.color_palette.flatMap((color: unknown) => {
-            const normalized = normalizeHexColor(color);
-            return normalized ? [normalized] : [];
-          })
-        : [];
-      const currentHasBox = Boolean(arrayToBox(currentElement?.bbox));
-      const generatedBox = currentHasBox ? null : arrayToBox(response.data?.bbox);
-      if (!desc) throw new Error(`${autoBoxProviderLabel} did not return a usable layer caption.`);
-      if (!currentHasBox && !generatedBox)
-        throw new Error(`${autoBoxProviderLabel} did not return a usable layer box.`);
-      const updated = mutateLatestCaption(data => {
-        updateIdeogramElementField(data, requestElementIndex, 'desc', desc);
-        if (requestElement?.type === 'text' && text && !String(currentElement?.text || '').trim()) {
-          updateIdeogramElementField(data, requestElementIndex, 'text', text);
-        }
-        if (!currentHasBox && generatedBox) {
-          updateIdeogramElementBox(data, requestElementIndex, generatedBox);
-        }
-        if (colorPalette.length > 0) {
-          updateIdeogramElementPalette(data, requestElementIndex, colorPalette);
-        }
-      });
-      setLayerCaptionMessageForKey(
-        requestLayerKey,
-        updated ? (requestHadBox || currentHasBox ? 'Layer caption updated.' : 'Layer caption and box updated.') : '',
-      );
-    } catch (error) {
-      console.error('Caption Layer failed:', error);
-      setLayerCaptionMessageForKey(
-        requestLayerKey,
-        responseErrorMessage(error, 'Caption Layer failed. Please try again.'),
-      );
-    } finally {
-      setLayerCaptioningForKey(requestLayerKey, false);
+    },
+    [
+      autoBoxModel,
+      autoBoxProvider,
+      autoBoxProviderLabel,
+      lockedLayerIndexes,
+      mutateLatestCaption,
+      overwriteLayerText,
+      remoteOllamaWorkerId,
+      selectedImageSize,
+      selectedItem,
+      setLayerCaptioningForKey,
+      setLayerCaptionMessageForKey,
+    ],
+  );
+  const handleCaptionSelectedLayer = useCallback(async () => {
+    if (
+      !selectedItem ||
+      layerCaptionDisabledReason ||
+      selectedLayerIsCaptioning ||
+      selectedElementIndex == null ||
+      !selectedElement ||
+      lockedLayerIndexes.has(selectedElementIndex)
+    ) {
+      return;
     }
+    await captionSingleLayerByIndex(selectedElementIndex);
   }, [
-    autoBoxModel,
-    autoBoxProvider,
-    autoBoxProviderLabel,
-    captionText,
-    datasetName,
-    encryptedKey,
-    encryptedProviderConfirmations,
+    captionSingleLayerByIndex,
     layerCaptionDisabledReason,
-    mutateLatestCaption,
-    remoteOllamaWorkerId,
+    lockedLayerIndexes,
     selectedElement,
     selectedElementIndex,
-    selectedImageSize,
-    selectedBox,
     selectedItem,
-    selectedKey,
     selectedLayerIsCaptioning,
-    setLayerCaptioningForKey,
-    setLayerCaptionMessageForKey,
-    workerID,
   ]);
+  const handleCancelBatchCaptionLayers = useCallback(() => {
+    batchLayerCaptionAbortRef.current?.abort();
+  }, []);
+  const handleBatchCaptionLayers = useCallback(
+    async (onlyEmpty: boolean) => {
+      if (
+        !selectedItem ||
+        !isIdeogram ||
+        selectedKind !== 'image' ||
+        isGeneratingBoxes ||
+        isBatchCaptioningLayers ||
+        isAutoCaptioning
+      ) {
+        return;
+      }
+      const parsedSnapshot = parseIdeogramCaption(latestCaptionRef.current, selectedImageSize ?? undefined);
+      if (parsedSnapshot.kind !== 'ideogram') return;
+      const boxedSet = new Set(parsedSnapshot.boxes.map(box => box.elementIndex));
+      const candidateIndexes = parsedSnapshot.elements.flatMap((el, idx) => {
+        if (lockedLayerIndexes.has(idx)) return [];
+        const hasTarget = boxedSet.has(idx) || Boolean(layerCaptionTargetText(el));
+        if (!hasTarget) return [];
+        if (onlyEmpty) {
+          const desc = typeof el?.desc === 'string' ? el.desc.trim() : '';
+          const isPlaceholder =
+            !desc ||
+            desc.toLowerCase() === 'visible object' ||
+            desc.toLowerCase() === 'visible text' ||
+            desc.toLowerCase() === 'visible text layer' ||
+            desc.toLowerCase() === 'new object' ||
+            desc.toLowerCase() === 'new text';
+          if (!isPlaceholder) return [];
+        }
+        return [idx];
+      });
+      if (candidateIndexes.length === 0) {
+        if (selectedElementIndex != null) {
+          setLayerCaptionMessageForKey(
+            layerCaptionRequestKey(selectedKey, selectedElementIndex),
+            onlyEmpty ? 'All unlocked layers already have descriptions.' : 'No unlocked captionable layers found.',
+          );
+        }
+        return;
+      }
+      batchLayerCaptionAbortRef.current?.abort();
+      const abortController = new AbortController();
+      batchLayerCaptionAbortRef.current = abortController;
+      const startKey = selectedKeyRef.current;
+      setIsBatchCaptioningLayers(true);
+      setBatchLayerCaptionProgress({ completed: 0, total: candidateIndexes.length });
+      try {
+        let completed = 0;
+        for (const idx of candidateIndexes) {
+          if (abortController.signal.aborted || selectedKeyRef.current !== startKey) break;
+          await captionSingleLayerByIndex(idx, abortController.signal);
+          completed += 1;
+          setBatchLayerCaptionProgress({ completed, total: candidateIndexes.length });
+        }
+      } finally {
+        if (batchLayerCaptionAbortRef.current === abortController) {
+          batchLayerCaptionAbortRef.current = null;
+        }
+        setIsBatchCaptioningLayers(false);
+        setBatchLayerCaptionProgress(null);
+      }
+    },
+    [
+      captionSingleLayerByIndex,
+      isAutoCaptioning,
+      isBatchCaptioningLayers,
+      isGeneratingBoxes,
+      isIdeogram,
+      lockedLayerIndexes,
+      selectedElementIndex,
+      selectedImageSize,
+      selectedItem,
+      selectedKey,
+      selectedKind,
+      setLayerCaptionMessageForKey,
+    ],
+  );
   const undo = useCallback(() => {
     setUndoStack(previous => {
       const nextEntry = previous[previous.length - 1];
@@ -1980,24 +2105,6 @@ function DatasetImageStudioContent({
       return previous.slice(1);
     });
   }, [captionText, captureHistoryEntry, restoreHistoryEntry]);
-  const replaceCaptionWithHistory = useCallback(
-    (nextCaption: string) => {
-      if (nextCaption !== captionText) {
-        setUndoStack(previous => [
-          ...previous.slice(Math.max(0, previous.length - MAX_HISTORY + 1)),
-          captureHistoryEntry(captionText),
-        ]);
-        setRedoStack([]);
-        latestCaptionRef.current = nextCaption;
-        setCaptionText(nextCaption);
-      }
-      setJsonDraft(nextCaption);
-      setJsonDraftBaseCaption(nextCaption);
-      setJsonDraftKey(selectedKey);
-      return nextCaption;
-    },
-    [captionText, captureHistoryEntry, selectedKey, setCaptionText],
-  );
   const applyJsonDraft = useCallback(() => {
     if (jsonDraftKey !== selectedKey) return null;
     const formatted = formatCaptionJsonDraft(jsonDraft);
@@ -2083,8 +2190,13 @@ function DatasetImageStudioContent({
     if (!formatted.ok) return;
     setJsonDraft(formatted.value);
   }, [jsonDraft]);
+  const normalizeJsonDraft = useCallback(() => {
+    const normalized = normalizeCaptionJsonDraft(jsonDraft, selectedImageSize ?? undefined);
+    if (!normalized.ok) return;
+    setJsonDraft(normalized.value);
+  }, [jsonDraft, selectedImageSize]);
   const switchAdvancedMode = useCallback(
-    (mode: 'boxes' | 'layers' | 'palettes' | 'json') => {
+    (mode: AdvancedWorkspaceMode) => {
       if (advancedMode === 'json' && jsonDraftDirty && applyJsonDraft() == null) return;
       openAdvancedMode(mode);
     },
@@ -2609,15 +2721,10 @@ function DatasetImageStudioContent({
   const selectedApproved = approvedKeys.has(selectedKey);
   const captionWordCount = highLevelDescription.trim() ? highLevelDescription.trim().split(/\s+/).length : 0;
   const captionCharacterCount = highLevelDescription.length;
-  const selectedSizeBytes = selectedItem?.kind === 'plain' ? selectedItem.sizeBytes : selectedItem?.item.size;
-  const selectedDate =
-    selectedItem?.kind === 'plain'
-      ? selectedItem.captionedAt || selectedItem.addedAt
-      : selectedItem?.item.updatedAt || selectedItem?.item.createdAt;
+  const selectedSizeBytes = selectedItem?.sizeBytes;
+  const selectedDate = selectedItem?.captionedAt || selectedItem?.addedAt;
   const selectedDateLabel = formatStudioDate(selectedDate);
-  const selectedAddedDateLabel = formatStudioDate(
-    selectedItem?.kind === 'plain' ? selectedItem.addedAt : selectedItem?.item.createdAt,
-  );
+  const selectedAddedDateLabel = formatStudioDate(selectedItem?.addedAt);
   const selectedLayerColor =
     selectedBox?.color ||
     (selectedElementIndex != null ? BOX_COLORS[selectedElementIndex % BOX_COLORS.length] : BOX_COLORS[0]);
@@ -2770,7 +2877,6 @@ function DatasetImageStudioContent({
                   item={selectedItem}
                   datasetName={datasetName}
                   workerID={workerID}
-                  cryptoKey={encryptedKey}
                   zoom={zoom}
                   onNaturalSizeChange={setSelectedImageSize}
                   isSamplingColor={activePaletteSamplerIndex != null}
@@ -2798,7 +2904,6 @@ function DatasetImageStudioContent({
                 selectedIndex={selectedIndex}
                 datasetName={datasetName}
                 workerID={workerID}
-                encryptedKey={encryptedKey}
                 isAutoCaptioning={isAutoCaptioning}
                 liveCaptionRefresh={liveCaptionRefresh}
                 captionCache={captionCacheSnapshot}
@@ -2842,6 +2947,7 @@ function DatasetImageStudioContent({
                   autoBoxProvider={autoBoxProvider}
                   autoBoxProviderLabel={autoBoxProviderLabel}
                   autoBoxModel={autoBoxModel}
+                  autoBoxMode={autoBoxMode}
                   remoteWorkerId={remoteOllamaWorkerId}
                   remoteWorkerOptions={remoteWorkerOptions}
                   autoBoxRefine={autoBoxRefine}
@@ -2858,9 +2964,14 @@ function DatasetImageStudioContent({
                   canCaptionSelectedLayer={canCaptionSelectedLayer}
                   layerCaptionDisabledReason={layerCaptionDisabledReason}
                   onConvertDatasetToJson={onConvertDatasetToJson}
+                  onBootstrapIdeogram={
+                    canBootstrapIdeogram ? () => void handleGenerateAutoBoxes('bootstrap_ideogram') : undefined
+                  }
+                  onCreateBlankIdeogram={!isPlainTextItem ? handleCreateBlankIdeogram : undefined}
                   onGenerateAutoBoxes={() => void handleGenerateAutoBoxes()}
                   onAutoBoxProviderChange={handleAutoBoxProviderChange}
                   onAutoBoxModelChange={setAutoBoxModel}
+                  onAutoBoxModeChange={setAutoBoxMode}
                   onRemoteWorkerChange={setRemoteOllamaWorkerId}
                   onAutoBoxRefineChange={setAutoBoxRefine}
                   onSelectedFieldChange={handleSelectedFieldChange}
@@ -2944,7 +3055,6 @@ function DatasetImageStudioContent({
           selectedIndex={selectedIndex}
           datasetName={datasetName}
           workerID={workerID}
-          encryptedKey={encryptedKey}
           isAutoCaptioning={isAutoCaptioning}
           liveCaptionRefresh={liveCaptionRefresh}
           captionCache={captionCacheSnapshot}
@@ -2987,22 +3097,12 @@ function DatasetImageStudioContent({
               <div className="caption-workbench-grid">
                 <div className="caption-workbench-asset">
                   <div className="caption-workbench-preview">
-                    {selectedItem.kind === 'plain' ? (
-                      <PlainThumb
-                        path={selectedItem.path}
-                        mediaUrl={selectedItem.mediaUrl}
-                        alt={selectedName}
-                        onNaturalSizeChange={setSelectedImageSize}
-                      />
-                    ) : (
-                      <EncryptedThumb
-                        datasetName={datasetName}
-                        workerID={workerID}
-                        cryptoKey={encryptedKey}
-                        item={selectedItem.item}
-                        onNaturalSizeChange={setSelectedImageSize}
-                      />
-                    )}
+                    <PlainThumb
+                      path={selectedItem.path}
+                      mediaUrl={selectedItem.mediaUrl}
+                      alt={selectedName}
+                      onNaturalSizeChange={setSelectedImageSize}
+                    />
                   </div>
                   <div className="min-w-0 flex-1 py-1">
                     <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-gray-500">
@@ -3193,22 +3293,27 @@ function DatasetImageStudioContent({
 
         {(advancedMode === 'layers' ||
           advancedMode === 'boxes' ||
+          advancedMode === 'style' ||
           advancedMode === 'palettes' ||
           advancedMode === 'json') && (
           <section
             className={classNames(
               'absolute inset-x-0 bottom-0 z-40 flex min-h-0 flex-col bg-gray-950',
               advancedStyles.workspace,
-              advancedMode === 'palettes' || advancedMode === 'json' ? 'top-[46px]' : 'top-[61px]',
+              advancedMode === 'palettes' || advancedMode === 'json' || advancedMode === 'style'
+                ? 'top-[46px]'
+                : 'top-[61px]',
             )}
             aria-label={
               advancedMode === 'boxes'
                 ? 'Boxes editor'
                 : advancedMode === 'layers'
                   ? 'Layers editor'
-                  : advancedMode === 'palettes'
-                    ? 'Image palette editor'
-                    : 'Caption JSON editor'
+                  : advancedMode === 'style'
+                    ? 'Scene and style editor'
+                    : advancedMode === 'palettes'
+                      ? 'Image palette editor'
+                      : 'Caption JSON editor'
             }
           >
             <AdvancedFilmstrip
@@ -3216,7 +3321,6 @@ function DatasetImageStudioContent({
               selectedIndex={selectedIndex}
               datasetName={datasetName}
               workerID={workerID}
-              encryptedKey={encryptedKey}
               onSelectIndex={advancedMode === 'json' ? index => void selectJsonIndex(index) : selectIndex}
             />
 
@@ -3285,13 +3389,12 @@ function DatasetImageStudioContent({
                   item={selectedItem}
                   datasetName={datasetName}
                   workerID={workerID}
-                  cryptoKey={encryptedKey}
                   zoom={zoom}
                   onNaturalSizeChange={setSelectedImageSize}
                   isSamplingColor={advancedMode === 'palettes' && activeImagePaletteSamplerIndex != null}
                   onSampleColor={handleSamplePaletteColor}
                   onCancelColorSample={handleCancelPaletteSample}
-                  onImageElementChange={advancedMode === 'palettes' ? setPaletteImageElement : undefined}
+                  onImageElementChange={setPaletteImageElement}
                 >
                   {canAnnotate && advancedMode !== 'palettes' && (
                     <AnnotationLayer
@@ -3397,9 +3500,11 @@ function DatasetImageStudioContent({
                     ? 'w-[clamp(410px,30.8vw,458px)] border-l border-gray-800'
                     : advancedMode === 'layers'
                       ? 'w-[clamp(410px,32.5vw,483px)] border-l border-gray-800'
-                      : advancedMode === 'palettes'
-                        ? 'w-[clamp(546px,40.7vw,586px)]'
-                        : 'w-[clamp(700px,53.5vw,770px)] border-l border-gray-800',
+                      : advancedMode === 'style'
+                        ? 'w-[clamp(430px,34vw,510px)] border-l border-gray-800'
+                        : advancedMode === 'palettes'
+                          ? 'w-[clamp(546px,40.7vw,586px)]'
+                          : 'w-[clamp(700px,53.5vw,770px)] border-l border-gray-800',
                 )}
               >
                 {advancedMode === 'json' ? (
@@ -3416,13 +3521,14 @@ function DatasetImageStudioContent({
                     disabled={jsonWorkspaceDisabled}
                     disabledReason={jsonWorkspaceDisabledReason}
                     canApply={jsonDraftAnalysis.validity === 'valid'}
-                    canUndo={jsonDraft.length > 0}
-                    canRedo={jsonDraft.length > 0}
+                    canUndo={undoStack.length > 0}
+                    canRedo={redoStack.length > 0}
                     onChange={setJsonDraft}
                     onApply={() => void applyJsonDraft()}
                     onUndo={undo}
                     onRedo={redo}
                     onFormat={formatJsonDraft}
+                    onNormalizeSchema={normalizeJsonDraft}
                     onSelectSection={(sectionId, path) => {
                       setJsonSelectedSectionId(sectionId);
                       setJsonSelectedPath(path);
@@ -3433,6 +3539,51 @@ function DatasetImageStudioContent({
                       setJsonSelectedPath(path);
                       setSelectedElementIndex(elementIndex);
                     }}
+                  />
+                ) : advancedMode === 'style' ? (
+                  <StandaloneStyleBackgroundPanel
+                    selectedKey={selectedKey}
+                    isIdeogram={isIdeogram}
+                    isPlainTextItem={isPlainTextItem}
+                    isCaptionLoaded={isCaptionLoaded}
+                    highLevelDescription={highLevelDescription}
+                    styleDescription={
+                      isIdeogram &&
+                      typeof captionParse.data.style_description === 'object' &&
+                      captionParse.data.style_description !== null &&
+                      !Array.isArray(captionParse.data.style_description)
+                        ? (captionParse.data.style_description as Record<string, unknown>)
+                        : null
+                    }
+                    background={
+                      isIdeogram &&
+                      typeof captionParse.data.compositional_deconstruction === 'object' &&
+                      captionParse.data.compositional_deconstruction !== null &&
+                      typeof (captionParse.data.compositional_deconstruction as Record<string, unknown>).background ===
+                        'string'
+                        ? String(
+                            (captionParse.data.compositional_deconstruction as Record<string, unknown>).background,
+                          )
+                        : ''
+                    }
+                    schemaWarnings={appliedJsonAnalysis.warnings}
+                    mutationDisabledReason={isIdeogram ? layerStructureDisabledReason : ''}
+                    autoBoxProvider={autoBoxProvider}
+                    autoBoxProviderLabel={autoBoxProviderLabel}
+                    autoBoxModel={autoBoxModel}
+                    remoteWorkerId={remoteOllamaWorkerId}
+                    remoteWorkerOptions={remoteWorkerOptions}
+                    isGeneratingBoxes={isGeneratingBoxes}
+                    canBootstrapIdeogram={canBootstrapIdeogram}
+                    autoBoxMessage={autoBoxMessage}
+                    onUpdateStyle={handleUpdateStyleDescription}
+                    onUpdateBackground={handleUpdateBackground}
+                    onNormalizeSchema={handleNormalizeCurrentCaptionSchema}
+                    onBootstrapIdeogram={() => void handleGenerateAutoBoxes('bootstrap_ideogram')}
+                    onCreateBlankIdeogram={handleCreateBlankIdeogram}
+                    onAutoBoxProviderChange={handleAutoBoxProviderChange}
+                    onAutoBoxModelChange={setAutoBoxModel}
+                    onRemoteWorkerChange={setRemoteOllamaWorkerId}
                   />
                 ) : advancedMode === 'palettes' ? (
                   <div className="h-full w-[546px] max-w-full flex-none">
@@ -3507,6 +3658,7 @@ function DatasetImageStudioContent({
                         autoBoxProvider={autoBoxProvider}
                         autoBoxProviderLabel={autoBoxProviderLabel}
                         autoBoxModel={autoBoxModel}
+                        autoBoxMode={autoBoxMode}
                         remoteWorkerId={remoteOllamaWorkerId}
                         remoteWorkerOptions={remoteWorkerOptions}
                         autoBoxRefine={autoBoxRefine}
@@ -3520,14 +3672,41 @@ function DatasetImageStudioContent({
                         onGenerateAutoBoxes={() => void handleGenerateAutoBoxes()}
                         onAutoBoxProviderChange={handleAutoBoxProviderChange}
                         onAutoBoxModelChange={setAutoBoxModel}
+                        onAutoBoxModeChange={setAutoBoxMode}
                         onRemoteWorkerChange={setRemoteOllamaWorkerId}
                         onAutoBoxRefineChange={setAutoBoxRefine}
                       />
                     </>
                   ) : (
-                    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-8 text-center text-xs leading-5 text-gray-500">
+                    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center text-xs leading-5 text-gray-500">
                       <Braces className="h-6 w-6 text-gray-600" />
                       <span>{layerStructureDisabledReason || 'Boxes are unavailable for this asset.'}</span>
+                      {!isPlainTextItem && selectedKind === 'image' ? (
+                        <div className="flex w-full max-w-[260px] flex-col gap-2">
+                          <button
+                            type="button"
+                            disabled={!canBootstrapIdeogram || isGeneratingBoxes}
+                            onClick={() => void handleGenerateAutoBoxes('bootstrap_ideogram')}
+                            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[4px] border border-brand-600/60 bg-brand-500/20 px-3 text-xs font-semibold text-brand-100 hover:bg-brand-500/30 disabled:cursor-not-allowed disabled:opacity-45"
+                          >
+                            {isGeneratingBoxes ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <WandSparkles className="h-3.5 w-3.5" />
+                            )}
+                            Bootstrap Ideogram + Regions
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCreateBlankIdeogram}
+                            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[4px] border border-gray-800 bg-gray-900 px-3 text-xs text-gray-200 hover:border-gray-700 hover:text-white"
+                          >
+                            <FilePlus2 className="h-3.5 w-3.5" />
+                            Create Blank Ideogram JSON
+                          </button>
+                        </div>
+                      ) : null}
+                      {autoBoxMessage ? <span className="text-[11px] text-gray-400">{autoBoxMessage}</span> : null}
                       {canConvertDataset ? (
                         <button
                           type="button"
@@ -3560,8 +3739,33 @@ function DatasetImageStudioContent({
                         />
                       </div>
                     ) : (
-                      <div className="flex min-h-[220px] items-center justify-center border-b border-gray-800 px-6 text-center text-xs leading-5 text-gray-500">
-                        {layerStructureDisabledReason || 'Layers are unavailable for this asset.'}
+                      <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 border-b border-gray-800 px-6 text-center text-xs leading-5 text-gray-500">
+                        <span>{layerStructureDisabledReason || 'Layers are unavailable for this asset.'}</span>
+                        {!isPlainTextItem && selectedKind === 'image' ? (
+                          <div className="flex w-full max-w-[260px] flex-col gap-2">
+                            <button
+                              type="button"
+                              disabled={!canBootstrapIdeogram || isGeneratingBoxes}
+                              onClick={() => void handleGenerateAutoBoxes('bootstrap_ideogram')}
+                              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[4px] border border-brand-600/60 bg-brand-500/20 px-3 text-xs font-semibold text-brand-100 hover:bg-brand-500/30 disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              {isGeneratingBoxes ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <WandSparkles className="h-3.5 w-3.5" />
+                              )}
+                              Bootstrap Ideogram + Regions
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCreateBlankIdeogram}
+                              className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[4px] border border-gray-800 bg-gray-900 px-3 text-xs text-gray-200 hover:border-gray-700 hover:text-white"
+                            >
+                              <FilePlus2 className="h-3.5 w-3.5" />
+                              Create Blank Ideogram JSON
+                            </button>
+                          </div>
+                        ) : null}
                       </div>
                     )}
                     <StandaloneLayerDetailsPanel
@@ -3569,14 +3773,40 @@ function DatasetImageStudioContent({
                       selectedElementIndex={selectedElementIndex}
                       selectedLayerColor={selectedLayerColor}
                       selectedRect={selectedRect}
+                      selectedLocked={selectedElementIndex != null && lockedLayerIndexes.has(selectedElementIndex)}
+                      selectedPalette={selectedPalette}
+                      mutationDisabledReason={layerStructureDisabledReason}
                       layerCaptionStatus={layerCaptionStatus}
                       selectedLayerIsCaptioning={selectedLayerIsCaptioning}
                       canCaptionSelectedLayer={canCaptionSelectedLayer}
                       layerCaptionDisabledReason={layerCaptionDisabledReason}
+                      overwriteLayerText={overwriteLayerText}
+                      autoBoxProvider={autoBoxProvider}
+                      autoBoxModel={autoBoxModel}
+                      remoteWorkerId={remoteOllamaWorkerId}
+                      remoteWorkerOptions={remoteWorkerOptions}
+                      isBatchCaptioningLayers={isBatchCaptioningLayers}
+                      batchLayerCaptionProgress={batchLayerCaptionProgress}
+                      canBatchCaptionLayers={
+                        canAnnotate &&
+                        !isGeneratingBoxes &&
+                        !isBatchCaptioningLayers &&
+                        !hasCurrentImageCaptioningLayer &&
+                        !isAutoCaptioning &&
+                        !(autoBoxProvider === 'remote_ollama' && !remoteOllamaWorkerId)
+                      }
                       onSelectedFieldChange={handleSelectedFieldChange}
                       onSelectedTypeChange={handleSelectedTypeChange}
                       onChangeBox={handleChangeBox}
+                      onToggleLocked={handleToggleLayerLocked}
+                      onSelectedPaletteChange={handleSelectedPaletteChange}
+                      onOverwriteLayerTextChange={setOverwriteLayerText}
+                      onAutoBoxProviderChange={handleAutoBoxProviderChange}
+                      onAutoBoxModelChange={setAutoBoxModel}
+                      onRemoteWorkerChange={setRemoteOllamaWorkerId}
                       onCaptionSelectedLayer={() => void handleCaptionSelectedLayer()}
+                      onBatchCaptionLayers={onlyEmpty => void handleBatchCaptionLayers(onlyEmpty)}
+                      onCancelBatchCaptionLayers={handleCancelBatchCaptionLayers}
                     />
                   </>
                 )}
@@ -3643,22 +3873,12 @@ function DatasetImageStudioContent({
                         advancedMode === 'json' ? 'w-[98px]' : 'w-[126px]',
                       )}
                     >
-                      {selectedItem.kind === 'plain' ? (
-                        <PlainThumb
-                          path={selectedItem.path}
-                          mediaUrl={selectedItem.mediaUrl}
-                          alt={selectedName}
-                          onNaturalSizeChange={setSelectedImageSize}
-                        />
-                      ) : (
-                        <EncryptedThumb
-                          datasetName={datasetName}
-                          workerID={workerID}
-                          cryptoKey={encryptedKey}
-                          item={selectedItem.item}
-                          onNaturalSizeChange={setSelectedImageSize}
-                        />
-                      )}
+                      <PlainThumb
+                        path={selectedItem.path}
+                        mediaUrl={selectedItem.mediaUrl}
+                        alt={selectedName}
+                        onNaturalSizeChange={setSelectedImageSize}
+                      />
                     </div>
                     <div className="min-w-0 flex-1 py-1">
                       <h2 className="truncate text-[17px] font-semibold text-gray-100" title={selectedName}>

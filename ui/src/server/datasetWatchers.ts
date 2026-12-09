@@ -6,8 +6,18 @@ import { randomUUID } from 'crypto';
 import { db } from './db';
 import { resolveDatasetScope } from './datasetScope';
 import { DATASET_MEDIA_EXTENSIONS } from './datasetImages';
-import { DATASET_TEXT_CAPTION_EXTENSIONS, captionSidecarPath } from './captionFiles';
-import { isEncryptedDatasetFolder, resolveDatasetFolder } from './encryptedDatasets';
+import {
+  DATASET_CAPTION_SIDECAR_EXTENSIONS,
+  DATASET_TEXT_CAPTION_EXTENSIONS,
+  captionSidecarPath,
+} from './captionFiles';
+import { invalidateDatasetListingForPath } from './datasetListing';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveDatasetFolder,
+} from './plainDatasets';
 import { isRootCaptionFileName, readDatasetRootCaption, ROOT_CAPTION_FILE_NAME } from './datasetRootCaption';
 import { getOpenRouterApiKey } from './settings';
 import {
@@ -390,6 +400,63 @@ export async function deleteDatasetWatcher(id: string) {
   return existing;
 }
 
+function datasetWatcherNameMatchKey(value: string): string {
+  const trimmed = value.trim();
+  return process.platform === 'win32' || process.platform === 'darwin' ? trimmed.toLowerCase() : trimmed;
+}
+
+export async function renameDatasetWatchersForDataset(oldDatasetName: string, newDatasetName: string): Promise<number> {
+  const oldTrimmed = asString(oldDatasetName);
+  const newTrimmed = asString(newDatasetName);
+  if (!oldTrimmed || !newTrimmed) return 0;
+  const oldKey = datasetWatcherNameMatchKey(oldTrimmed);
+
+  return withSettingsLock('registry', async () => {
+    const watchers = await readWatcherRows();
+    let updatedCount = 0;
+    const now = nowIso();
+    const nextWatchers = watchers.map(watcher => {
+      if (datasetWatcherNameMatchKey(watcher.datasetName) !== oldKey) return watcher;
+      if (watcher.datasetName === newTrimmed) return watcher;
+      updatedCount += 1;
+      return {
+        ...watcher,
+        datasetName: newTrimmed,
+        updatedAt: now,
+      };
+    });
+    if (updatedCount > 0) {
+      await writeWatcherRows(nextWatchers);
+    }
+    return updatedCount;
+  });
+}
+
+export async function deleteDatasetWatchersForDataset(datasetName: string): Promise<number> {
+  const trimmed = asString(datasetName);
+  if (!trimmed) return 0;
+  const targetKey = datasetWatcherNameMatchKey(trimmed);
+
+  const removedIds = await withSettingsLock('registry', async () => {
+    const watchers = await readWatcherRows();
+    const removed = watchers.filter(item => datasetWatcherNameMatchKey(item.datasetName) === targetKey);
+    if (removed.length === 0) return [];
+    await writeWatcherRows(watchers.filter(item => datasetWatcherNameMatchKey(item.datasetName) !== targetKey));
+    return removed.map(item => item.id);
+  });
+
+  if (removedIds.length > 0) {
+    await withSettingsLock('status', async () => {
+      const store = await readStatusStore();
+      for (const id of removedIds) {
+        delete store.statuses[id];
+      }
+      await db.settings.upsert(DATASET_WATCHER_STATUS_SETTING_KEY, JSON.stringify(store));
+    });
+  }
+  return removedIds.length;
+}
+
 export function isWindowsDrivePath(value: string) {
   return WINDOWS_DRIVE_PATH.test(value.trim());
 }
@@ -621,8 +688,8 @@ async function resolveWatcherDataset(watcher: Pick<DatasetWatcherConfig, 'datase
   const datasetFolder = resolveDatasetFolder(scope.datasetsRoot, watcher.datasetName);
   const stat = await fsp.stat(datasetFolder).catch(() => null);
   if (!stat?.isDirectory()) throw new Error('Dataset folder was not found');
-  if (isEncryptedDatasetFolder(datasetFolder)) {
-    throw new Error('Dataset watch folders are not supported for encrypted datasets');
+  if (isObsoleteEncryptedDatasetFolder(datasetFolder)) {
+    throw new Error(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`);
   }
   return { scope, datasetFolder };
 }
@@ -1019,7 +1086,16 @@ async function autoCaptionImportedFile(options: {
     openRouterApiKey: await getOpenRouterApiKey(),
   });
   const extension = result.outputFormat === 'ideogram_json' ? '.json' : '.txt';
-  await fsp.writeFile(captionSidecarPath(options.importedPath, extension), result.caption, 'utf-8');
+  const targetSidecar = captionSidecarPath(options.importedPath, extension);
+  const tempSidecar = `${targetSidecar}.${process.pid}.${Date.now()}.tmp`;
+  await fsp.writeFile(tempSidecar, result.caption, 'utf-8');
+  await fsp.rename(tempSidecar, targetSidecar);
+  for (const candidateExt of DATASET_CAPTION_SIDECAR_EXTENSIONS) {
+    if (candidateExt === extension) continue;
+    const sibling = captionSidecarPath(options.importedPath, candidateExt);
+    await fsp.rm(sibling, { force: true }).catch(() => undefined);
+  }
+  invalidateDatasetListingForPath(options.importedPath);
   return true;
 }
 
@@ -1220,6 +1296,7 @@ export async function runDatasetWatcherOnce(
         mtimeMs: candidate.mtimeMs,
       };
       importedPaths.push(destination);
+      invalidateDatasetListingForPath(destination);
       pendingByScope().get(pendingScope)?.delete(key);
       await writeImportManifest(datasetFolder, manifest);
 

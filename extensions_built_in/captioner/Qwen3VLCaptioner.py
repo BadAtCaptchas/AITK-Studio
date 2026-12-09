@@ -21,7 +21,6 @@ import warnings
 
 transformers.logging.set_verbosity_error()
 warnings.filterwarnings("ignore")
-logging.disable(logging.WARNING)
 
 MAX_THINKING_TOKENS = 4096
 
@@ -104,11 +103,14 @@ class Qwen3VLCaptioner(BaseCaptioner):
             inputs = inputs.to(self.device_torch)
 
             gen_kwargs = {"max_new_tokens": self.caption_config.max_new_tokens}
+            think_end_token_id = None
             if self.caption_config.thinking:
-                think_end_token_id = self.processor.tokenizer.convert_tokens_to_ids(
+                candidate_id = self.processor.tokenizer.convert_tokens_to_ids(
                     "</think>"
                 )
-                if think_end_token_id is not None:
+                unk_id = getattr(self.processor.tokenizer, "unk_token_id", None)
+                if isinstance(candidate_id, int) and candidate_id >= 0 and candidate_id != unk_id:
+                    think_end_token_id = candidate_id
                     gen_kwargs = {
                         "max_new_tokens": (
                             MAX_THINKING_TOKENS
@@ -129,6 +131,15 @@ class Qwen3VLCaptioner(BaseCaptioner):
                 out_ids[len(in_ids) :]
                 for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
             ]
+            if think_end_token_id is not None:
+                post_think_ids = []
+                for seq in generated_ids_trimmed:
+                    matches = (seq == think_end_token_id).nonzero(as_tuple=True)[0]
+                    if len(matches) > 0:
+                        post_think_ids.append(seq[int(matches[-1].item()) + 1 :])
+                    else:
+                        post_think_ids.append(seq)
+                generated_ids_trimmed = post_think_ids
             output_text = self.processor.batch_decode(
                 generated_ids_trimmed,
                 skip_special_tokens=True,

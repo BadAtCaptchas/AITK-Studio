@@ -63,6 +63,39 @@ export function clearDatasetListingCache() {
   cachedEntries = 0;
 }
 
+export function invalidateDatasetListingForPath(targetPath: string) {
+  const normalizedTarget = fileKey(path.resolve(targetPath));
+  const normalizedParent = fileKey(path.dirname(path.resolve(targetPath)));
+  for (const [key, entry] of directories.entries()) {
+    const sepIndex = key.indexOf('\0');
+    const rootPart = sepIndex >= 0 ? key.slice(0, sepIndex) : key;
+    const dirPart = sepIndex >= 0 ? key.slice(sepIndex + 1) : key;
+    const normalizedRoot = fileKey(path.resolve(rootPart));
+    const normalizedDir = fileKey(path.resolve(dirPart));
+    if (
+      normalizedDir === normalizedTarget ||
+      normalizedDir === normalizedParent ||
+      normalizedDir.startsWith(`${normalizedTarget}${path.sep}`) ||
+      normalizedTarget.startsWith(`${normalizedRoot}${path.sep}`)
+    ) {
+      cachedEntries -= entry.entryCount;
+      directories.delete(key);
+      snapshots.delete(rootPart);
+    }
+  }
+  for (const rootKey of snapshots.keys()) {
+    const normalizedRoot = fileKey(path.resolve(rootKey));
+    if (
+      normalizedRoot === normalizedTarget ||
+      normalizedTarget.startsWith(`${normalizedRoot}${path.sep}`) ||
+      normalizedRoot.startsWith(`${normalizedTarget}${path.sep}`)
+    ) {
+      snapshots.delete(rootKey);
+    }
+  }
+  if (cachedEntries < 0) cachedEntries = 0;
+}
+
 async function readDirectoryIndex(directory: string, root: string): Promise<DirectoryIndex> {
   // Never reuse an index through a replaced directory/symlink. File metadata is
   // deliberately not cached: external edits need not change directory mtime.

@@ -182,10 +182,11 @@ def normalize_element(element):
     if element.get("bbox") is not None:
         out["bbox"] = element["bbox"]
     if element_type == "text":
-        out["text"] = element.get("text", "")
-        if "desc" in element:
+        raw_text = element.get("text", "")
+        out["text"] = "" if raw_text is None else raw_text
+        if "desc" in element and element["desc"] is not None:
             out["desc"] = element["desc"]
-    elif "desc" in element:
+    elif "desc" in element and element["desc"] is not None:
         out["desc"] = element["desc"]
 
     palette = sanitize_palette(element.get("color_palette"), MAX_ELEMENT_PALETTE)
@@ -193,8 +194,13 @@ def normalize_element(element):
         out["color_palette"] = palette
 
     for key, value in element.items():
-        if key not in out and key != "color_palette":
-            out[key] = value
+        if key in out or key in ("color_palette", "bbox_px", "bboxPx"):
+            continue
+        if value is None:
+            continue
+        if key == "text" and element_type != "text" and value == "":
+            continue
+        out[key] = value
     return out
 
 

@@ -1,5 +1,5 @@
 import { CaptionJobConfig } from "@/types";
-import { captionerTypes, defaultImageCaptionPrompt } from "./captionOptions";
+import { captionerTypes, defaultImageCaptionPrompt, defaultOllamaVisionModel } from "./captionOptions";
 
 
 export const defaultCaptionJobConfig: CaptionJobConfig = {
@@ -8,21 +8,21 @@ export const defaultCaptionJobConfig: CaptionJobConfig = {
     name: 'Caption Directory',
     process: [
       {
-        type: 'Qwen3VLCaptioner',
+        type: 'OllamaCaptioner',
         sqlite_db_path: './aitk_db.db',
-        device: 'cuda',
+        device: 'cpu',
         caption: {
-          model_name_or_path: "Qwen/Qwen3-VL-8B-Instruct",
+          model_name_or_path: defaultOllamaVisionModel,
           dtype: 'bf16',
-          quantize: true,
+          quantize: false,
           qtype: 'float8',
-          low_vram: true,
+          low_vram: false,
           extensions: ['jpg', 'jpeg', 'png', 'bmp', 'webp', 'jxl'],
           path_to_caption: '',
           recaption: false,
           caption_prompt: defaultImageCaptionPrompt,
-          max_res: 512,
-          max_new_tokens: 128,
+          max_res: 768,
+          max_new_tokens: 180,
         },
       },
     ],

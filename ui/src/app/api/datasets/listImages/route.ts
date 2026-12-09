@@ -1,14 +1,19 @@
-import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import fs from 'fs';
-import zlib from 'zlib';
 import { promisify } from 'util';
-import { isEncryptedDatasetFolder, readEncryptedManifest, resolveDatasetFolder } from '@/server/encryptedDatasets';
+import zlib from 'zlib';
+import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
+import { listDatasetImages } from '@/server/datasetListing';
+import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveDatasetFolder,
+} from '@/server/plainDatasets';
+import { resolveDatasetDirectoryInsideRoot } from '@/server/remoteCaptionSecurity';
 import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
 import { makeSignedRemoteDatasetAssetRef } from '@/server/remoteDatasetAssetAccess';
-import { listDatasetImages } from '@/server/datasetListing';
-import { resolveDatasetDirectoryInsideRoot } from '@/server/remoteCaptionSecurity';
-import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 const brotliCompress = promisify(zlib.brotliCompress);
 const gzipCompress = promisify(zlib.gzip);
@@ -37,27 +42,25 @@ async function jsonResponse(request: Request, payload: unknown) {
 async function postCommand(request: Request) {
   const body = assertGlobalPayload(await readJsonCommand(request));
   const { datasetName } = body;
-  if (typeof datasetName !== 'string' || !datasetName) return Response.json({ error: 'datasetName is required' }, { status: 400 });
+  if (typeof datasetName !== 'string' || !datasetName) {
+    return Response.json({ error: 'datasetName is required' }, { status: 400 });
+  }
   const workerID = typeof body?.worker_id === 'string' ? body.worker_id : 'local';
 
   const compact = body?.compact === true;
   const limit = body.limit;
   const offset = body.offset ?? 0;
-  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000) ||
-      typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000) {
+  if (
+    (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 1000)) ||
+    typeof offset !== 'number' ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > 10_000_000
+  ) {
     return Response.json({ error: 'Invalid listing pagination' }, { status: 400 });
   }
 
-  try {
-  } catch (error: any) {
-    return Response.json({ error: error.message }, { status: error.status || 400 });
-  }
-
   if (!isLocalWorker(workerID)) {
-    try {
-    } catch (error: any) {
-      return Response.json({ error: error.message }, { status: error.status || 400 });
-    }
     const worker = await getRemoteWorker(workerID);
     const data = await remoteJson<Record<string, unknown>>(worker, '/api/datasets/listImages', {
       method: 'POST',
@@ -101,17 +104,21 @@ async function postCommand(request: Request) {
     }
 
     const canonicalFolder = await resolveDatasetDirectoryInsideRoot(datasetFolder, datasetsPath);
-    if (isEncryptedDatasetFolder(canonicalFolder)) {
-      return jsonResponse(request, {
-        encrypted: true,
-        manifest: await readEncryptedManifest(canonicalFolder),
-        images: [],
-      });
+    if (isObsoleteEncryptedDatasetFolder(canonicalFolder)) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
     }
 
-    return jsonResponse(request, await listDatasetImages(canonicalFolder, {
-      responseRoot: datasetFolder, compact, ...(typeof limit === 'number' ? { limit, offset } : {}),
-    }));
+    return jsonResponse(
+      request,
+      await listDatasetImages(canonicalFolder, {
+        responseRoot: datasetFolder,
+        compact,
+        ...(typeof limit === 'number' ? { limit, offset } : {}),
+      }),
+    );
   } catch (error) {
     console.error('Error finding images:', error);
     return Response.json({ error: 'Failed to process request' }, { status: 500 });

@@ -1,5 +1,5 @@
 import { db } from '@/server/db';
-import { listDatasetSummaries } from '@/server/encryptedDatasets';
+import { listDatasetSummaries } from '@/server/plainDatasets';
 import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
 import type { DatasetSummary } from '@/types';
 import { makeRemoteDatasetRef } from '@/utils/remoteDatasetRefs';

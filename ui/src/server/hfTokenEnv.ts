@@ -67,3 +67,56 @@ export async function prepareHfTokenEnv(options: PrepareHfTokenEnvOptions = {}):
     },
   };
 }
+
+function safeTokenPrefix(prefix: string): string {
+  return prefix.replace(/[^a-zA-Z0-9_.-]+/g, '_').slice(0, 48) || 'hf-token';
+}
+
+export async function cleanupAttemptHfTokenFiles(
+  attemptID: string | null | undefined,
+  tokenDir = DEFAULT_TOKEN_DIR,
+): Promise<void> {
+  if (!attemptID) return;
+  const expectedPrefix = `${safeTokenPrefix(`attempt-${attemptID}`)}-`;
+  let entries: string[];
+  try {
+    entries = await fs.readdir(tokenDir);
+  } catch {
+    return;
+  }
+  await Promise.all(
+    entries
+      .filter(name => name.endsWith('.token') && name.startsWith(expectedPrefix))
+      .map(name => fs.rm(path.join(tokenDir, name), { force: true }).catch(() => undefined)),
+  );
+}
+
+export async function sweepOrphanedHfTokenFiles(
+  activeAttemptIds: ReadonlySet<string>,
+  options: { tokenDir?: string; legacyGraceMs?: number } = {},
+): Promise<number> {
+  const tokenDir = options.tokenDir ?? DEFAULT_TOKEN_DIR;
+  const legacyGraceMs = options.legacyGraceMs ?? 60 * 60 * 1000;
+  let entries: string[];
+  try {
+    entries = await fs.readdir(tokenDir);
+  } catch {
+    return 0;
+  }
+  const activePrefixes = [...activeAttemptIds].map(id => `${safeTokenPrefix(`attempt-${id}`)}-`);
+  const now = Date.now();
+  let removed = 0;
+  for (const name of entries) {
+    if (!name.endsWith('.token')) continue;
+    if (activePrefixes.some(prefix => name.startsWith(prefix))) continue;
+    const fullPath = path.join(tokenDir, name);
+    if (!name.startsWith('attempt-')) {
+      const stat = await fs.stat(fullPath).catch(() => null);
+      if (stat && now - stat.mtimeMs < legacyGraceMs) continue;
+    }
+    await fs.rm(fullPath, { force: true }).catch(() => undefined);
+    removed += 1;
+  }
+  return removed;
+}
+

@@ -30,8 +30,16 @@ export function useTrainingDraft(key: string, draft: TrainingDraft, hasUnsavedCo
   const dirty = useRef(false);
   const allowing = useRef(false),
     confirming = useRef(false);
-  const currentURL = useRef('');
+  const activeKeyRef = useRef(key);
   useEffect(() => {
+    if (activeKeyRef.current !== key) {
+      activeKeyRef.current = key;
+      allowing.current = false;
+      confirming.current = false;
+      interacted.current = !!drafts.get(key);
+      baseline.current = drafts.get(key)?.baseline || serialize(draft);
+      dirty.current = false;
+    }
     if (allowing.current) {
       dirty.current = false;
       return;
@@ -78,6 +86,7 @@ export function useTrainingDraft(key: string, draft: TrainingDraft, hasUnsavedCo
     },
     [key],
   );
+  const currentURL = useRef('');
   useEffect(() => {
     returnPath = window.location.pathname + window.location.search;
     currentURL.current = window.location.href;
@@ -156,16 +165,26 @@ export function useTrainingDraft(key: string, draft: TrainingDraft, hasUnsavedCo
       window.removeEventListener('beforeunload', beforeUnload);
     };
   }, [key, router, leaveSetup]);
-  const noteFormInteraction = () => {
+  const noteFormChange = () => {
     if (!interacted.current) baseline.current = serialize(current.current);
     interacted.current = true;
+  };
+  const noteFormKeyDown = (event: React.KeyboardEvent) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (['Tab', 'Shift', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+      noteFormChange();
+    }
   };
   return {
     leaveSetup,
     formTracking: {
-      onPointerDownCapture: noteFormInteraction,
-      onKeyDownCapture: noteFormInteraction,
-      onChangeCapture: noteFormInteraction,
+      onKeyDownCapture: noteFormKeyDown,
+      onChangeCapture: noteFormChange,
     },
     markSaved: () => {
       baseline.current = serialize(current.current);

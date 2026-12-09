@@ -62,8 +62,12 @@ function startFixture() {
     '../domain/configContract': { configContractErrors: () => [] }, 'fs/promises': {},
     './pythonPath': { assertPythonRuntimeReady: async () => {} }, './db': { db }, './operations': {},
     './trainingJobBundle': {}, './remoteClient': { isLocalWorker: id => id === 'local' }, './remoteCaptionDispatch': {},
-    './datasetDecryption': {}, './encryptedDatasets': { getEncryptedDatasetsForJobConfig: async () => [] },
-    './encryptedDatasetSecrets': {}, './secureRemoteCaptionJobs': { isAnyRemoteOllamaCaptionJob: () => false },
+    './plainDatasets': {
+      ENCRYPTED_DATASETS_REMOVED_CODE: 'ENCRYPTED_DATASETS_REMOVED',
+      ENCRYPTED_DATASETS_REMOVED_MESSAGE: 'Encrypted datasets have been removed.',
+      hasObsoleteEncryptedDatasetsInJobConfig: async () => false,
+    },
+    './secureRemoteCaptionJobs': { isAnyRemoteOllamaCaptionJob: () => false },
     './remoteDatasetSync': {}, '../../cron/actions/startJob': {},
     './queueCoordination': { withLocalQueueTransition: async (_ids, work) => work() }, './processLease': lease,
   });
@@ -97,11 +101,11 @@ for (const completed of [false, true]) {
   test(`caller-owned start key recovers a lost acknowledgement after the job is ${completed ? 'completed' : 'queued'}`, async () => {
     const f = startFixture();
     const options = { idempotencyKey: 'caption-start-command' };
-    await assert.rejects(f.jobs.startJob('caption', undefined, options), /response lost/);
+    await assert.rejects(f.jobs.startJob('caption', options), /response lost/);
     assert.equal(f.job.status, 'queued');
     assert.equal(f.queue.is_running, false);
     if (completed) f.complete();
-    await f.jobs.startJob('caption', undefined, options);
+    await f.jobs.startJob('caption', options);
     assert.deepEqual(f.keys, ['caption-start-command', 'caption-start-command']);
     assert.equal(f.enqueues, 1, 'recovery must not start completed work a second time');
     assert.equal(f.job.status, completed ? 'completed' : 'queued');
@@ -160,7 +164,7 @@ test('observed remote completion succeeds and observed remote failure is a defin
       post: async () => ({ data: { startID: 'start-operation', progress: progress() } }),
       get: async () => ({ data: progress({ status, error: status === 'failed' ? 'Remote preflight rejected' : null }) }),
     });
-    const result = jobs.startJob('caption', undefined, { onRemoteStartProgress: value => observations.push(value.status) });
+    const result = jobs.startJob('caption', { onRemoteStartProgress: value => observations.push(value.status) });
     if (status === 'completed') await result;
     else await assert.rejects(result, error => jobs.isStartJobError(error) && error.outcome === 'rejected' && error.message === 'Remote preflight rejected');
     assert.deepEqual(observations, ['queued', status]);

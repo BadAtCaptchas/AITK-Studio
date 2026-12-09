@@ -1,17 +1,16 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import {
-  boolFromValue,
-  encryptedOpenRouterUploadImageDataUrl,
-  plainOpenRouterImageDataUrl,
-  positiveNumberFromValue,
-} from '@/server/openRouterImageData';
 import { DatasetScopeError } from '@/server/datasetScope';
-import { generateOpenRouterBoxPatches } from '@/server/openRouterBoxes';
 import { generateOllamaBoxPatches, generateRemoteOllamaBoxPatches } from '@/server/ollamaVision';
+import {
+  generateOpenRouterBoxPatches,
+  normalizeAutoBoxMode,
+  normalizeLockedElementIndexes,
+} from '@/server/openRouterBoxes';
+import { positiveNumberFromValue, prepareVisionImageData } from '@/server/openRouterImageData';
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
+import { ENCRYPTED_DATASETS_REMOVED_CODE, ENCRYPTED_DATASETS_REMOVED_MESSAGE } from '@/server/plainDatasets';
 import { getOpenRouterApiKey } from '@/server/settings';
-
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 type StudioBoxProvider = 'openrouter' | 'ollama' | 'remote_ollama';
 
@@ -22,55 +21,56 @@ function normalizeProvider(value: unknown): StudioBoxProvider {
 async function postCommand(request: Request) {
   try {
     const contentType = request.headers.get('content-type') || '';
-    let caption = '';
-    let model: string | null = null;
-    let provider: StudioBoxProvider = 'openrouter';
-    let remoteWorkerId: string | null = null;
-    let refine = false;
-    let imageWidth: number | null = null;
-    let imageHeight: number | null = null;
-    let imageDataUrl = '';
-
     if (contentType.includes('multipart/form-data')) {
-      const formData = assertGlobalPayload(await request.formData());
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
+    }
 
-      caption = String(formData.get('caption') || '');
-      model = String(formData.get('model') || '');
-      provider = normalizeProvider(formData.get('provider'));
-      remoteWorkerId = String(formData.get('remoteWorkerId') || '');
-      refine = boolFromValue(formData.get('refine'));
-      imageWidth = positiveNumberFromValue(formData.get('imageWidth'));
-      imageHeight = positiveNumberFromValue(formData.get('imageHeight'));
-      if (!imageWidth || !imageHeight) {
-        throw new Error('Image width and height are required for Auto Boxes.');
-      }
-      imageDataUrl = await encryptedOpenRouterUploadImageDataUrl(formData, 'Auto Boxes');
-    } else {
-      const body = assertGlobalPayload(await readJsonCommand(request));
-      caption = typeof body?.caption === 'string' ? body.caption : '';
-      model = typeof body?.model === 'string' ? body.model : '';
-      provider = normalizeProvider(body?.provider);
-      remoteWorkerId = typeof body?.remoteWorkerId === 'string' ? body.remoteWorkerId : '';
-      refine = body?.refine === true;
-      imageWidth = positiveNumberFromValue(body?.imageWidth);
-      imageHeight = positiveNumberFromValue(body?.imageHeight);
-      if (!imageWidth || !imageHeight) {
-        throw new Error('Image width and height are required for Auto Boxes.');
-      }
-      imageDataUrl = await plainOpenRouterImageDataUrl(body?.imgPath, 'Auto Boxes');
+    const body = assertGlobalPayload(await readJsonCommand(request));
+    const caption = typeof body?.caption === 'string' ? body.caption : '';
+    const model = typeof body?.model === 'string' ? body.model : '';
+    const provider = normalizeProvider(body?.provider);
+    const remoteWorkerId = typeof body?.remoteWorkerId === 'string' ? body.remoteWorkerId : '';
+    const refine = body?.refine === true;
+    const mode = normalizeAutoBoxMode(body?.mode);
+    const lockedElementIndexes = normalizeLockedElementIndexes(body?.lockedElementIndexes);
+    const clientWidth = positiveNumberFromValue(body?.imageWidth);
+    const clientHeight = positiveNumberFromValue(body?.imageHeight);
+    const prepared = await prepareVisionImageData(body?.imgPath, 'Auto Boxes', {
+      fallbackWidth: clientWidth,
+      fallbackHeight: clientHeight,
+    });
+    const imageWidth = prepared.width || clientWidth;
+    const imageHeight = prepared.height || clientHeight;
+    if (!imageWidth || !imageHeight) {
+      throw new Error('Image width and height are required for Auto Boxes.');
     }
 
     const imageSize = { width: imageWidth, height: imageHeight };
     if (provider === 'ollama') {
-      return Response.json(await generateOllamaBoxPatches({ imageDataUrl, caption, model, refine, imageSize }));
+      return Response.json(
+        await generateOllamaBoxPatches({
+          imageDataUrl: prepared.dataUrl,
+          caption,
+          model,
+          refine,
+          mode,
+          lockedElementIndexes,
+          imageSize,
+        }),
+      );
     }
     if (provider === 'remote_ollama') {
       return Response.json(
         await generateRemoteOllamaBoxPatches({
-          imageDataUrl,
+          imageDataUrl: prepared.dataUrl,
           caption,
           model,
           refine,
+          mode,
+          lockedElementIndexes,
           imageSize,
           remoteWorkerId,
         }),
@@ -80,15 +80,22 @@ async function postCommand(request: Request) {
     return Response.json(
       await generateOpenRouterBoxPatches({
         apiKey: await getOpenRouterApiKey(),
-        imageDataUrl,
+        imageDataUrl: prepared.dataUrl,
         caption,
         model,
         refine,
+        mode,
+        lockedElementIndexes,
         imageSize,
       }),
     );
-  } catch (error) {
-    const status = error instanceof DatasetScopeError ? error.status : 400;
+  } catch (error: unknown) {
+    const status =
+      error instanceof DatasetScopeError
+        ? error.status
+        : error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : 400;
     return Response.json({ error: error instanceof Error ? error.message : 'Failed to create boxes.' }, { status });
   }
 }

@@ -1147,7 +1147,11 @@ async function pollForRequests() {
     } else if (request.action === 'restart') {
       await restartUi('manual');
     } else {
-      await checkAndSchedule('manual');
+      if (await isOfflineModeEnabled()) {
+        await writeOfflineStatus('manual');
+      } else {
+        await checkAndSchedule('manual');
+      }
     }
   } catch {
     // The request file only exists when the UI asks for an immediate check.
@@ -1161,11 +1165,6 @@ async function writePid() {
 async function start() {
   await ensureTmpRoot();
   await writePid();
-
-  if (await isOfflineModeEnabled()) {
-    await writeOfflineStatus('startup');
-    return;
-  }
 
   if (truthyEnv(process.env.AITK_UPDATE_CHECK_DISABLED)) {
     await writeStatus({
@@ -1181,6 +1180,11 @@ async function start() {
   requestPollTimer = setInterval(() => {
     void pollForRequests();
   }, REQUEST_POLL_MS);
+
+  if (await isOfflineModeEnabled()) {
+    await writeOfflineStatus('startup');
+    return;
+  }
 
   await checkAndSchedule('startup');
 }
@@ -1209,6 +1213,11 @@ process.on('SIGINT', signal => {
 });
 process.on('SIGTERM', signal => {
   void stop(signal);
+});
+process.on('message', message => {
+  if (message && typeof message === 'object' && message.type === 'aitk-shutdown') {
+    void stop(typeof message.signal === 'string' && message.signal ? message.signal : 'SIGTERM');
+  }
 });
 
 void start().catch(async error => {

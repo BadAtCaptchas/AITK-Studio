@@ -55,7 +55,6 @@ function settingsFixture() {
         },
       },
     },
-    '@/server/encryptedDatasetSecrets': { isEncryptedDatasetSecretSettingKey: () => false },
     '@/server/secureCaptionSettings': { isSecureCaptionSystemPromptSettingKey: () => false },
     '@/server/remoteOllamaWorkers': { isRemoteOllamaWorkersSettingKey: () => false },
     '@/server/datasetWatchers': { isDatasetWatchersSettingKey: () => false },

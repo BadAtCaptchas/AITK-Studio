@@ -70,7 +70,6 @@ test('decorateRemoteHfDatasetImportResult marks returned dataset as remote', () 
     {
       dataset: {
         name: 'imported',
-        encrypted: false,
         source: 'local',
         worker_id: 'local',
         worker_name: 'Local',

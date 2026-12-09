@@ -197,7 +197,7 @@ test('invalid keys, encrypted sources, and unsafe layer/source links cannot publ
   for (const key of [null, '', 'short', 'unsafe/key', 'a'.repeat(129)])
     await assert.rejects(copy({ ...f.request, idempotencyKey: key }), error => error.status === 400);
   await fsp.writeFile(path.join(f.source, '.aitk_encrypted_dataset.json'), '{}');
-  await assert.rejects(copy(f.request), error => error.code === 'ENCRYPTED_DATASET_MIGRATION_REQUIRED');
+  await assert.rejects(copy(f.request), error => error.code === 'ENCRYPTED_DATASETS_REMOVED');
   await fsp.unlink(path.join(f.source, '.aitk_encrypted_dataset.json'));
   const outside = await fsp.mkdtemp(path.join(root, 'outside-'));
   try { await fsp.symlink(outside, path.join(f.source, '.layers'), process.platform === 'win32' ? 'junction' : 'dir'); }

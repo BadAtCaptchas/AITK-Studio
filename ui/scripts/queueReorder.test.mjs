@@ -42,6 +42,10 @@ function makeDeps(initialJobs) {
       [...jobs.values()]
         .filter(job => job.gpu_ids === queueID && job.worker_id === workerID && job.status === 'queued')
         .sort((a, b) => a.queue_position - b.queue_position || a.id.localeCompare(b.id)),
+    listActiveJobs: async (queueID, workerID) =>
+      [...jobs.values()].filter(
+        job => job.gpu_ids === queueID && job.worker_id === workerID && ['starting', 'running', 'stopping'].includes(job.status),
+      ),
     withQueueTransition: async (_queueID, _workerID, work) => work(),
     updateJob: async (jobID, data) => {
       calls.updates.push({ jobID, data });
@@ -147,3 +151,21 @@ test('forwards remote reorders with remote job ids before updating local mirrors
     { jobID: 'local-a', data: { queue_position: 2000 } },
   ]);
 });
+
+test('anchors reordered queued jobs above active running job queue_position and enforces expectedJobIDs lane completeness', async () => {
+  const { deps, jobs } = makeDeps([
+    makeJob({ id: 'active-job', status: 'running', queue_position: 4000 }),
+    makeJob({ id: 'job-a', status: 'queued', queue_position: 5000 }),
+    makeJob({ id: 'job-b', status: 'queued', queue_position: 6000 }),
+  ]);
+
+  await assert.rejects(
+    () => reorderQueueJobs('0', ['job-b'], 'local', deps, { expectedJobIDs: ['job-b'] }),
+    error => error instanceof QueueReorderError && error.code === 'QUEUE_CHANGED',
+  );
+
+  await reorderQueueJobs('0', ['job-b', 'job-a'], 'local', deps, { expectedJobIDs: ['job-a', 'job-b'] });
+  assert.equal(jobs.get('job-b').queue_position, 5000);
+  assert.equal(jobs.get('job-a').queue_position, 6000);
+});
+

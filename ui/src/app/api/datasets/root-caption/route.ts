@@ -1,7 +1,7 @@
 import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
 import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import { resolveDatasetFolder } from '@/server/encryptedDatasets';
+import { resolveDatasetFolder } from '@/server/plainDatasets';
 import { readDatasetRootCaption } from '@/server/datasetRootCaption';
 import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
 

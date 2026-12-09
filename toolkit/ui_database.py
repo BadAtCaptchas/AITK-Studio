@@ -105,6 +105,15 @@ class UIJobStore:
         self.available = True
         self.description = f"MongoDB database {db_name}"
 
+    def _job_identity(self) -> dict:
+        identity = getattr(self, "identity", None)
+        if isinstance(identity, dict):
+            return identity
+        attempt_id = getattr(self, "attempt_id", None)
+        if attempt_id is not None:
+            return {"id": self.job_id, "attempt_id": attempt_id}
+        return {"id": self.job_id}
+
     def close(self):
         if self._client is not None:
             self._client.close()
@@ -154,12 +163,17 @@ class UIJobStore:
 
         if self.provider == "mongodb":
             assert self._jobs is not None
-            row = self._jobs.find_one(self.identity, {"_id": 0, "stop": 1})
-            return bool(row.get("stop")) if row else True
+            row = self._jobs.find_one(self._job_identity(), {"_id": 0, "stop": 1, "status": 1})
+            return (bool(row.get("stop")) or row.get("status") == "stopping") if row else True
 
         def _check_stop():
             with self._db_connect() as conn:
                 cursor = conn.cursor()
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(Job)")}
+                if "status" in columns:
+                    cursor.execute("SELECT stop, status FROM Job WHERE id = ?", (self.job_id,))
+                    row = cursor.fetchone()
+                    return True if row is None else (row[0] == 1 or row[1] == "stopping")
                 cursor.execute("SELECT stop FROM Job WHERE id = ?", (self.job_id,))
                 stop = cursor.fetchone()
                 return True if stop is None else stop[0] == 1
@@ -173,7 +187,7 @@ class UIJobStore:
         if self.provider == "mongodb":
             assert self._jobs is not None
             row = self._jobs.find_one(
-                self.identity, {"_id": 0, "return_to_queue": 1}
+                self._job_identity(), {"_id": 0, "return_to_queue": 1}
             )
             return bool(row.get("return_to_queue")) if row else False
 
@@ -194,7 +208,7 @@ class UIJobStore:
 
         if self.provider == "mongodb":
             assert self._jobs is not None
-            row = self._jobs.find_one(self.identity, {"_id": 0, "save_now": 1})
+            row = self._jobs.find_one(self._job_identity(), {"_id": 0, "save_now": 1})
             return bool(row.get("save_now")) if row else False
 
         def _check_save():
@@ -214,7 +228,7 @@ class UIJobStore:
         if self.provider == "mongodb":
             assert self._jobs is not None
             row = self._jobs.find_one_and_update(
-                {**self.identity, "sample_now": True},
+                {**self._job_identity(), "sample_now": True},
                 {
                     "$set": {"sample_now": False},
                     "$currentDate": {"updated_at": True},
@@ -254,7 +268,7 @@ class UIJobStore:
         if self.provider == "mongodb":
             assert self._jobs is not None
             self._jobs.update_one(
-                self.identity,
+                self._job_identity(),
                 {"$set": {key: value}, "$currentDate": {"updated_at": True}},
             )
             return
@@ -287,10 +301,14 @@ class UIJobStore:
             patch = {"status": status}
             if info is not None:
                 patch["info"] = info
-            if not self.attempt_id and status in {"stopped", "error", "completed"}:
+            if not getattr(self, "attempt_id", None) and status in {"stopped", "error", "completed"}:
                 patch["pid"] = None
+            query = dict(self._job_identity())
+            if status == "running":
+                query["stop"] = {"$ne": True}
+                query["status"] = {"$ne": "stopping"}
             self._jobs.update_one(
-                self.identity,
+                query,
                 {"$set": patch, "$currentDate": {"updated_at": True}},
             )
             return
@@ -303,26 +321,37 @@ class UIJobStore:
                     # A reported result is not proof the OS process has exited.
                     # Attempt ownership is released by the supervisor after exit.
                     clear_pid = not self.attempt_id and status in {"stopped", "error", "completed"}
+                    columns = {r[1] for r in conn.execute("PRAGMA table_info(Job)")}
+                    running_guard = ""
+                    if status == "running":
+                        guards = []
+                        if "stop" in columns:
+                            guards.append("stop = 0")
+                        if "status" in columns:
+                            guards.append("status != 'stopping'")
+                        if guards:
+                            running_guard = " AND " + " AND ".join(guards)
+
                     if info is not None:
                         if clear_pid:
                             cursor.execute(
-                                "UPDATE Job SET status = ?, info = ?, pid = NULL WHERE id = ?",
+                                f"UPDATE Job SET status = ?, info = ?, pid = NULL WHERE id = ?{running_guard}",
                                 (status, info, self.job_id),
                             )
                         else:
                             cursor.execute(
-                                "UPDATE Job SET status = ?, info = ? WHERE id = ?",
+                                f"UPDATE Job SET status = ?, info = ? WHERE id = ?{running_guard}",
                                 (status, info, self.job_id),
                             )
                     else:
                         if clear_pid:
                             cursor.execute(
-                                "UPDATE Job SET status = ?, pid = NULL WHERE id = ?",
+                                f"UPDATE Job SET status = ?, pid = NULL WHERE id = ?{running_guard}",
                                 (status, self.job_id),
                             )
                         else:
                             cursor.execute(
-                                "UPDATE Job SET status = ? WHERE id = ?",
+                                f"UPDATE Job SET status = ? WHERE id = ?{running_guard}",
                                 (status, self.job_id),
                             )
                 finally:

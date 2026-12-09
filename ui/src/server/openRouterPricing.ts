@@ -17,6 +17,11 @@ export type OpenRouterCaptionPricing = {
 };
 
 const FALLBACK_OPENROUTER_PRICING: Record<string, { prompt: number; completion: number; name: string }> = {
+  'x-ai/grok-4.7': {
+    prompt: 0.00000125,
+    completion: 0.0000025,
+    name: 'xAI: Grok 4.7',
+  },
   'x-ai/grok-4.3': {
     prompt: 0.00000125,
     completion: 0.0000025,

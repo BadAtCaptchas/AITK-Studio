@@ -1,5 +1,6 @@
 import fsp from 'fs/promises';
 import path from 'path';
+import { invalidateDatasetListingForPath } from './datasetListing';
 import { DatasetMutationPathError, resolveDatasetMutationPath } from './datasetMutationPaths';
 
 export class DatasetDeleteError extends Error {
@@ -16,6 +17,7 @@ export type DatasetDeleteResult = {
   success: true;
   deleted: boolean;
   path: string;
+  deletedName: string;
 };
 
 export function resolveDatasetDeletePath(datasetsRoot: string, target: unknown) {
@@ -39,17 +41,21 @@ export async function deleteDatasetFolder(
   target: unknown,
 ): Promise<DatasetDeleteResult> {
   const datasetPath = resolveDatasetDeletePath(datasetsRoot, target);
+  const fallbackName = path.basename(datasetPath);
   let entryPath: string;
   try {
     ({ entryPath } = await resolveDatasetMutationPath(datasetsRoot, datasetPath));
   } catch (error) {
     if (error instanceof DatasetMutationPathError) throw new DatasetDeleteError(error.message);
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-      return { success: true, deleted: false, path: datasetPath };
+      return { success: true, deleted: false, path: datasetPath, deletedName: fallbackName };
     }
     throw error;
   }
 
+  const canonicalReal = await fsp.realpath(entryPath).catch(() => entryPath);
+  const deletedName = path.basename(canonicalReal) || fallbackName;
   await fsp.rm(entryPath, { recursive: true, force: true });
-  return { success: true, deleted: true, path: datasetPath };
+  invalidateDatasetListingForPath(entryPath);
+  return { success: true, deleted: true, path: datasetPath, deletedName };
 }

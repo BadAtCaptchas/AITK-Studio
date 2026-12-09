@@ -74,3 +74,20 @@ test('renameDatasetFolder rejects invalid names', async () => {
     error => error instanceof DatasetRenameError && error.status === 400,
   );
 });
+
+test('renameDatasetFolder returns canonical on-disk oldName and rejects obsolete encrypted folders', async t => {
+  const root = await makeRoot();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await writeDataset(root, 'MyMixedCase', { 'image.png': 'bytes' });
+
+  const canonical = await renameDatasetFolder(root, 'MyMixedCase', 'clean_target');
+  assert.equal(canonical.oldName, 'MyMixedCase');
+  assert.equal(canonical.name, 'clean_target');
+
+  await writeDataset(root, 'obsolete_locked', { '.aitk_encrypted_dataset.json': '{}' });
+  await assert.rejects(
+    () => renameDatasetFolder(root, 'obsolete_locked', 'unlocked_attempt'),
+    error => error instanceof DatasetRenameError && error.status === 410,
+  );
+});
+

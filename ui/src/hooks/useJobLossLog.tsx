@@ -24,7 +24,7 @@ export default function useJobLossLog(jobID: string, reloadInterval: null | numb
   const [status, setStatus] = useScopedState<'idle' | 'loading' | 'success' | 'error' | 'refreshing'>(jobID, 'idle');
 
   const didInitialLoadRef = useRef(false);
-  const inFlightRef = useRef(false);
+  const inflightRef = useRef<AbortController | null>(null);
   const activeJobIDRef = useRef(jobID);
 
   // track last step per key so polling is incremental per series
@@ -41,8 +41,18 @@ export default function useJobLossLog(jobID: string, reloadInterval: null | numb
     async (signal?: AbortSignal) => {
       if (!jobID) return;
 
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
+      if (inflightRef.current) return;
+      const controller = new AbortController();
+      inflightRef.current = controller;
+      const abort = () => {
+        if (inflightRef.current === controller) inflightRef.current = null;
+        controller.abort();
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
 
       const loadStatus: 'loading' | 'refreshing' = didInitialLoadRef.current ? 'refreshing' : 'loading';
       setStatus(loadStatus);
@@ -51,10 +61,10 @@ export default function useJobLossLog(jobID: string, reloadInterval: null | numb
         // Step 1: get key list (we can do this by calling endpoint once; it returns keys)
         // Keep it cheap: limit=1.
         const first = await apiClient
-          .get(`/api/jobs/${jobID}/loss`, { params: { key: 'loss', limit: 1 }, signal })
+          .get(`/api/jobs/${jobID}/loss`, { params: { key: 'loss', limit: 1 }, signal: controller.signal })
           .then(res => res.data as { keys?: string[] });
 
-        if (signal?.aborted || activeJobIDRef.current !== jobID) return;
+        if (controller.signal.aborted || activeJobIDRef.current !== jobID) return;
         const newKeys = first.keys ?? [];
         setKeys(newKeys);
 
@@ -71,12 +81,12 @@ export default function useJobLossLog(jobID: string, reloadInterval: null | numb
           params.limit = 1000000;
 
           return apiClient
-            .get(`/api/jobs/${jobID}/loss`, { params, signal })
+            .get(`/api/jobs/${jobID}/loss`, { params, signal: controller.signal })
             .then(res => res.data as { key: string; points?: LossPoint[] });
         });
 
         const results = await Promise.all(requests);
-        if (signal?.aborted || activeJobIDRef.current !== jobID) return;
+        if (controller.signal.aborted || activeJobIDRef.current !== jobID) return;
 
         setSeries(prev => {
           const next: SeriesMap = { ...prev };
@@ -119,12 +129,13 @@ export default function useJobLossLog(jobID: string, reloadInterval: null | numb
         setStatus('success');
         didInitialLoadRef.current = true;
       } catch (err) {
-        if (signal?.aborted || activeJobIDRef.current !== jobID) return;
+        if (controller.signal.aborted || activeJobIDRef.current !== jobID) return;
         console.error('Error fetching loss logs:', err);
         setStatus('error');
       } finally {
-        if (activeJobIDRef.current === jobID) {
-          inFlightRef.current = false;
+        signal?.removeEventListener('abort', abort);
+        if (inflightRef.current === controller) {
+          inflightRef.current = null;
         }
       }
     },
@@ -134,9 +145,14 @@ export default function useJobLossLog(jobID: string, reloadInterval: null | numb
   useEffect(() => {
     // reset when job changes
     activeJobIDRef.current = jobID;
-    inFlightRef.current = false;
+    inflightRef.current?.abort();
+    inflightRef.current = null;
     didInitialLoadRef.current = false;
     lastStepByKeyRef.current = {};
+    return () => {
+      inflightRef.current?.abort();
+      inflightRef.current = null;
+    };
   }, [jobID]);
 
   usePollLoop(signal => refreshLoss(signal), reloadInterval, [jobID]);

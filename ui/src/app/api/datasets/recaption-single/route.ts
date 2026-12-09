@@ -1,18 +1,17 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import {
-  encryptedOpenRouterUploadImageDataUrl,
-  plainOpenRouterImageDataUrl,
-  positiveNumberFromValue,
-} from '@/server/openRouterImageData';
-import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
-import { getOpenRouterApiKey } from '@/server/settings';
-import { generateSingleImageRecaption } from '@/server/datasetSingleRecaption';
-import { resolveDatasetFolder } from '@/server/encryptedDatasets';
 import { readDatasetRootCaption } from '@/server/datasetRootCaption';
+import { DatasetScopeError, resolveDatasetScope } from '@/server/datasetScope';
+import { generateSingleImageRecaption } from '@/server/datasetSingleRecaption';
+import { positiveNumberFromValue, prepareVisionImageData } from '@/server/openRouterImageData';
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  resolveDatasetFolder,
+} from '@/server/plainDatasets';
+import { getOpenRouterApiKey } from '@/server/settings';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import { parseRemoteDatasetAssetRef } from '@/utils/remoteDatasetRefs';
-
 
 async function rootPromptForDataset(datasetName: string) {
   if (!datasetName.trim()) return '';
@@ -29,47 +28,25 @@ async function rootPromptForDataset(datasetName: string) {
 async function postCommand(request: Request) {
   try {
     const contentType = request.headers.get('content-type') || '';
-    let provider = '';
-    let model = '';
-    let prompt = '';
-    let systemPrompt = '';
-    let outputFormat = '';
-    let existingCaption = '';
-    let datasetName = '';
-
-    let imgPath: unknown = null;
-    let remoteWorkerId = '';
-    let maxNewTokens: number | null = null;
-    let imageDataUrl = '';
-
     if (contentType.includes('multipart/form-data')) {
-      const formData = assertGlobalPayload(await request.formData());
-
-      provider = String(formData.get('provider') || '');
-      model = String(formData.get('model') || '');
-      prompt = String(formData.get('prompt') || '');
-      systemPrompt = String(formData.get('systemPrompt') || '');
-      outputFormat = String(formData.get('outputFormat') || '');
-      existingCaption = String(formData.get('existingCaption') || '');
-      datasetName = String(formData.get('datasetName') || '');
-      remoteWorkerId = String(formData.get('remoteWorkerId') || '');
-      maxNewTokens = positiveNumberFromValue(formData.get('maxNewTokens'));
-      imageDataUrl = await encryptedOpenRouterUploadImageDataUrl(formData, 'Recaption');
-    } else {
-      const body = assertGlobalPayload(await readJsonCommand(request));
-      provider = typeof body?.provider === 'string' ? body.provider : '';
-      model = typeof body?.model === 'string' ? body.model : '';
-      prompt = typeof body?.prompt === 'string' ? body.prompt : '';
-      systemPrompt = typeof body?.systemPrompt === 'string' ? body.systemPrompt : '';
-      outputFormat = typeof body?.outputFormat === 'string' ? body.outputFormat : '';
-      existingCaption = typeof body?.existingCaption === 'string' ? body.existingCaption : '';
-      datasetName = typeof body?.datasetName === 'string' ? body.datasetName : '';
-
-      imgPath = body?.imgPath;
-      remoteWorkerId = typeof body?.remoteWorkerId === 'string' ? body.remoteWorkerId : '';
-      maxNewTokens = positiveNumberFromValue(body?.maxNewTokens);
-      imageDataUrl = await plainOpenRouterImageDataUrl(imgPath, 'Recaption');
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
     }
+
+    const body = assertGlobalPayload(await readJsonCommand(request));
+    const provider = typeof body?.provider === 'string' ? body.provider : '';
+    const model = typeof body?.model === 'string' ? body.model : '';
+    const prompt = typeof body?.prompt === 'string' ? body.prompt : '';
+    let systemPrompt = typeof body?.systemPrompt === 'string' ? body.systemPrompt : '';
+    const outputFormat = typeof body?.outputFormat === 'string' ? body.outputFormat : '';
+    const existingCaption = typeof body?.existingCaption === 'string' ? body.existingCaption : '';
+    const datasetName = typeof body?.datasetName === 'string' ? body.datasetName : '';
+    const imgPath = body?.imgPath;
+    const remoteWorkerId = typeof body?.remoteWorkerId === 'string' ? body.remoteWorkerId : '';
+    const maxNewTokens = positiveNumberFromValue(body?.maxNewTokens);
+    const prepared = await prepareVisionImageData(imgPath, 'Recaption');
 
     if (
       !systemPrompt.trim() &&
@@ -89,12 +66,18 @@ async function postCommand(request: Request) {
         existingCaption,
         remoteWorkerId,
         maxNewTokens,
-        imageDataUrl,
+        imageDataUrl: prepared.dataUrl,
+        imageSize: { width: prepared.width, height: prepared.height },
         openRouterApiKey: await getOpenRouterApiKey(),
       }),
     );
-  } catch (error) {
-    const status = error instanceof DatasetScopeError ? error.status : 400;
+  } catch (error: unknown) {
+    const status =
+      error instanceof DatasetScopeError
+        ? error.status
+        : error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : 400;
     return Response.json(
       { error: error instanceof Error ? error.message : 'Failed to recaption image.' },
       { status },

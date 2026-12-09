@@ -13,13 +13,12 @@ from transformers import AutoConfig, AutoProcessor, Qwen2_5OmniForConditionalGen
 
 from toolkit.basic import flush
 
-from .BaseCaptioner import BaseCaptioner
+from .BaseCaptioner import BaseCaptioner, is_failed_caption, sanitize_caption_text
 import logging
 import traceback
 import warnings
 
 warnings.filterwarnings("ignore")
-logging.disable(logging.WARNING)
 
 from extensions_built_in.llm_models.src.thinker import (  # noqa: E402  shared fast paths
     load_thinker_single_file,
@@ -30,7 +29,7 @@ from extensions_built_in.llm_models.src.thinker import (  # noqa: E402  shared f
 VIDEO_FPS = 2
 
 # still-image files caption through the image pipeline (no audio, no frames)
-IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "bmp", "webp"}
+IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "bmp", "webp", "jxl", "gif", "tiff", "tif"}
 # audio-only files caption through the audio pipeline (no frames)
 AUDIO_EXTENSIONS = {"mp3", "wav", "flac", "ogg", "m4a", "aac"}
 
@@ -345,9 +344,16 @@ class Qwen25OmniCaptioner(BaseCaptioner):
             smoothing=0.9,
         )
 
+        self.caption_success_count = 0
+        self.caption_failure_count = 0
+
         def finish(file_path, caption):
-            if caption is not None:
-                self.save_caption_for_file(file_path, caption)
+            cleaned = sanitize_caption_text(str(caption or "")).strip() if caption is not None else ""
+            if caption is not None and not is_failed_caption(cleaned):
+                self.save_caption_for_file(file_path, cleaned)
+                self.caption_success_count += 1
+            else:
+                self.caption_failure_count += 1
             self.step_num += 1
             self.update_step()
             pbar.update(1)
@@ -415,6 +421,10 @@ class Qwen25OmniCaptioner(BaseCaptioner):
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
             pbar.close()
+        if self.file_paths and self.caption_success_count == 0 and self.caption_failure_count > 0:
+            raise RuntimeError(
+                f"Captioning failed: no captions were generated for {self.caption_failure_count} attempted file(s)."
+            )
 
     def get_caption_for_file(self, file_path: str) -> str:
         # single-file path (and the per-file fallback when a batch fails):

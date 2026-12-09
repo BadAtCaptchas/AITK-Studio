@@ -15,7 +15,7 @@ import type {
 } from '../types';
 import { getFluxGuidanceBypassPolicy } from '../utils/fluxGuidancePolicy';
 import { DATASET_MEDIA_EXTENSIONS } from './datasetImages';
-import { isEncryptedDatasetFolder } from './encryptedDatasets';
+import { ENCRYPTED_DATASETS_REMOVED_MESSAGE, isObsoleteEncryptedDatasetFolder } from './plainDatasets';
 import { parseRemoteDatasetRef } from '../utils/remoteDatasetRefs';
 
 export type AdvisorMetricPoint = {
@@ -62,6 +62,7 @@ export type DatasetScanSummary = {
   truncated: boolean;
   inaccessible: boolean;
   placeholder: boolean;
+  obsoleteEncrypted?: boolean;
   unknownReason?: string;
 };
 
@@ -154,7 +155,12 @@ function walkMediaFiles(root: string, limit: number) {
   return { mediaFiles, truncated };
 }
 
-export function scanAdvisorDataset(dataset: Pick<DatasetConfig, 'folder_path' | 'caption_ext' | 'encrypted'>, index: number, limit = DEFAULT_SCAN_FILE_LIMIT, unknownReason?: string): DatasetScanSummary {
+export function scanAdvisorDataset(
+  dataset: Pick<DatasetConfig, 'folder_path' | 'caption_ext'> & { encrypted?: boolean },
+  index: number,
+  limit = DEFAULT_SCAN_FILE_LIMIT,
+  unknownReason?: string,
+): DatasetScanSummary {
   const folderPath = dataset.folder_path || '';
   const captionExt = normalizeCaptionExt(dataset.caption_ext);
   const summary: DatasetScanSummary = {
@@ -178,8 +184,8 @@ export function scanAdvisorDataset(dataset: Pick<DatasetConfig, 'folder_path' | 
   }
   if (summary.placeholder) return summary;
 
-  if (dataset.encrypted || isEncryptedDatasetFolder(folderPath)) {
-    summary.unknownReason = 'Encrypted dataset contents were not inspected. Unlock or decrypt through the dataset workflow to verify media and captions.';
+  if ((dataset as Record<string, unknown>).encrypted === true || isObsoleteEncryptedDatasetFolder(folderPath)) {
+    summary.obsoleteEncrypted = true;
     return summary;
   }
 
@@ -286,6 +292,21 @@ function analyzeDatasets(findings: AdvisorFinding[], processConfig: ProcessConfi
 
   for (const scan of scans) {
     const prefix = `config.process[0].datasets[${scan.index}]`;
+    if (scan.obsoleteEncrypted) {
+      addFinding(
+        findings,
+        'critical',
+        'preflight',
+        'dataset',
+        `dataset.${scan.index}.obsolete_encrypted`,
+        'Encrypted datasets have been removed',
+        ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+        'Select a plain dataset folder before starting training.',
+        [scan.path],
+        [`${prefix}.folder_path`],
+      );
+      continue;
+    }
     if (scan.unknownReason) {
       addFinding(findings, 'info', 'preflight', 'dataset', `dataset.${scan.index}.unchecked`, 'Dataset check incomplete',
         scan.unknownReason, 'Verify this dataset on its owning worker before starting training.', undefined, [`${prefix}.folder_path`]);

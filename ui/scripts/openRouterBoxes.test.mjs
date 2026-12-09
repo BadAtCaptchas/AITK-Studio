@@ -4,8 +4,10 @@ import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 const {
+  OPENROUTER_BOX_RESPONSE_SCHEMA,
   buildOpenRouterBoxPrompt,
   generateOpenRouterBoxPatches,
+  normalizeOpenRouterBoxModel,
 } = require('../dist/src/server/openRouterBoxes.js');
 
 function sampleCaption() {
@@ -116,7 +118,7 @@ test('generateOpenRouterBoxPatches defaults to grok 4.3 and filters malformed bo
     fetchImpl,
   });
 
-  assert.equal(result.model, 'x-ai/grok-4.3');
+  assert.equal(result.model, 'x-ai/grok-4.7');
   assert.equal(result.refined, false);
   assert.deepEqual(result.boxes, [{ elementIndex: 0, bbox: [100, 190, 640, 820], color_palette: ['#FACC15', '#111111'] }]);
   assert.equal(result.usage.total_tokens, 15);
@@ -165,7 +167,7 @@ test('generateOpenRouterBoxPatches falls back for retired models and can run a r
   });
 
   assert.equal(calls.length, 2);
-  assert.equal(result.model, 'x-ai/grok-4.3');
+  assert.equal(result.model, 'x-ai/grok-4.7');
   assert.equal(result.refined, true);
   assert.deepEqual(result.boxes, [{ elementIndex: 0, bbox: [110, 200, 630, 810], color_palette: ['#FDE047'] }]);
   assert.equal(result.usage.prompt_tokens, 22);
@@ -275,4 +277,80 @@ test('generateOpenRouterBoxPatches rejects missing key and unusable model output
       }),
     /usable boxes/,
   );
+});
+
+test('IDEO-01, IDEO-02, IDEO-08: preserves custom OpenRouter models, strict schema keys, locked layers, fill_missing, discover_additional, and pass-1 refine fallback', async () => {
+  assert.equal(normalizeOpenRouterBoxModel('google/gemini-2.5-pro'), 'google/gemini-2.5-pro');
+  assert.equal(normalizeOpenRouterBoxModel('qwen/qwen2.5-vl-72b-instruct'), 'qwen/qwen2.5-vl-72b-instruct');
+  assert.equal(normalizeOpenRouterBoxModel('x-ai/grok-4-fast'), 'x-ai/grok-4.7');
+  assert.equal(normalizeOpenRouterBoxModel('x-ai/grok-4.3'), 'x-ai/grok-4.7');
+  assert.equal(normalizeOpenRouterBoxModel('qwen3.5:35b'), 'x-ai/grok-4.7');
+  assert.equal(normalizeOpenRouterBoxModel('AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF'), 'x-ai/grok-4.7');
+
+  // Strict schema: every property key is required
+  assert.deepEqual(
+    Object.keys(OPENROUTER_BOX_RESPONSE_SCHEMA.properties.boxes.items.properties).sort(),
+    [...OPENROUTER_BOX_RESPONSE_SCHEMA.properties.boxes.items.required].sort(),
+  );
+  assert.deepEqual(
+    Object.keys(OPENROUTER_BOX_RESPONSE_SCHEMA.properties.generatedElements.items.properties).sort(),
+    [...OPENROUTER_BOX_RESPONSE_SCHEMA.properties.generatedElements.items.required].sort(),
+  );
+
+  // fill_missing skips already-boxed element 0; refine failure preserves pass-1 boxes
+  const calls = [];
+  const fetchImpl = mockFetchForResponses(
+    [
+      {
+        content: {
+          boxes: [
+            { elementIndex: 0, bbox_px: [0, 0, 900, 900], color_palette: ['#FF0000'] },
+            { elementIndex: 1, bbox_px: [60, 720, 120, 1040], color_palette: ['#111111'] },
+          ],
+          generatedElements: [],
+        },
+      },
+      {
+        content: { boxes: [], generatedElements: [] },
+      },
+    ],
+    calls,
+  );
+
+  const fillResult = await generateOpenRouterBoxPatches({
+    apiKey: 'test-key',
+    imageDataUrl: 'data:image/jpeg;base64,abc',
+    caption: sampleCaption(),
+    model: 'google/gemini-2.5-pro',
+    mode: 'fill_missing',
+    refine: true,
+    imageSize: { width: 2000, height: 1000 },
+    fetchImpl,
+  });
+
+  assert.equal(fillResult.model, 'google/gemini-2.5-pro');
+  assert.equal(fillResult.refined, false);
+  assert.deepEqual(fillResult.boxes, [{ elementIndex: 1, bbox: [60, 360, 120, 520], color_palette: ['#111111'] }]);
+
+  // discover_additional emits generatedElements even when elements already exist
+  const discoverResult = await generateOpenRouterBoxPatches({
+    apiKey: 'test-key',
+    imageDataUrl: 'data:image/jpeg;base64,abc',
+    caption: sampleCaption(),
+    mode: 'discover_additional',
+    imageSize: { width: 2000, height: 1000 },
+    fetchImpl: mockFetchForResponses([
+      {
+        content: {
+          boxes: [],
+          generatedElements: [
+            { type: 'obj', bbox_px: [200, 100, 500, 300], desc: 'Traffic light.', text: '', color_palette: ['#22C55E'] },
+          ],
+        },
+      },
+    ]),
+  });
+  assert.deepEqual(discoverResult.boxes, []);
+  assert.equal(discoverResult.generatedElements.length, 1);
+  assert.equal(discoverResult.generatedElements[0].desc, 'Traffic light.');
 });

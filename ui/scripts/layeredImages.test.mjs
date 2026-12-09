@@ -31,7 +31,7 @@ const {
   extractZipSafely,
   readDatasetExportManifest,
 } = require('../dist/src/server/datasetTransfer.js');
-const { ENCRYPTED_DATASET_MANIFEST } = require('../dist/src/server/encryptedDatasets.js');
+const { OBSOLETE_ENCRYPTED_DATASET_MANIFEST } = require('../dist/src/server/plainDatasets.js');
 const { readSampleLayers, deleteSampleLayers } = require('../dist/src/server/sampleLayers.js');
 const { getSampleLayersUrl } = require('../dist/src/utils/media.js');
 const { makeRemoteAssetRef } = require('../dist/src/server/remoteAssets.js');
@@ -166,8 +166,8 @@ test('group copy rejects encrypted and linked destinations, and rolls back colli
   await assert.rejects(copyLayeredImage(source, group, destination, 'art.png'));
   assert.equal(await fs.readFile(path.join(destination, 'art.png'), 'utf8'), 'KEEP');
   assert.deepEqual(await fs.readdir(path.join(destination, '.layers')), []);
-  await fs.writeFile(path.join(destination, ENCRYPTED_DATASET_MANIFEST), '{}');
-  await assert.rejects(copyLayeredImage(source, group, destination, 'next.png'), /encrypted/);
+  await fs.writeFile(path.join(destination, OBSOLETE_ENCRYPTED_DATASET_MANIFEST), '{}');
+  await assert.rejects(copyLayeredImage(source, group, destination, 'next.png'), /ENCRYPTED_DATASETS_REMOVED|Encrypted/i);
   const linked = path.join(root, 'linked');
   await fs.mkdir(linked);
   await fs.symlink(source, path.join(linked, '.layers'), process.platform === 'win32' ? 'junction' : 'dir');

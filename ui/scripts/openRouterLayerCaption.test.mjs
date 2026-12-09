@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 const {
+  OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA,
   buildOpenRouterLayerCaptionPrompt,
   generateOpenRouterLayerCaption,
 } = require('../dist/src/server/openRouterLayerCaption.js');
@@ -108,7 +109,7 @@ test('generateOpenRouterLayerCaption parses text-layer captions and strict schem
     text: 'TAXI',
     bbox: [80, 450, 150, 610],
     color_palette: ['#FACC15', '#111111', '#FFFFFF', '#22D3EE', '#EF4444'],
-    model: 'x-ai/grok-4.3',
+    model: 'x-ai/grok-4.7',
     usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
   });
   assert.equal(calls[0].provider.require_parameters, true);
@@ -138,7 +139,7 @@ test('generateOpenRouterLayerCaption ignores returned visible text for object la
     ]),
   });
 
-  assert.equal(result.model, 'x-ai/grok-4.3');
+  assert.equal(result.model, 'x-ai/grok-4.7');
   assert.equal(result.desc, 'A yellow taxi cab viewed from the side.');
   assert.deepEqual(result.bbox, [120, 200, 620, 800]);
   assert.deepEqual(result.color_palette, ['#FACC15', '#111111']);
@@ -160,4 +161,40 @@ test('generateOpenRouterLayerCaption requires a usable bbox for no-box layers', 
       }),
     /usable layer box/,
   );
+});
+
+test('IDEO-01, IDEO-02, IDEO-08: layer caption schema is strict-mode valid and attaches zoomed crop image when provided', async () => {
+  assert.deepEqual(
+    Object.keys(OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA.properties).sort(),
+    [...OPENROUTER_LAYER_CAPTION_RESPONSE_SCHEMA.required].sort(),
+  );
+
+  const calls = [];
+  const result = await generateOpenRouterLayerCaption({
+    apiKey: 'test-key',
+    imageDataUrl: 'data:image/jpeg;base64,full',
+    cropImageDataUrl: 'data:image/jpeg;base64,crop',
+    cropBoxPx: [100, 360, 640, 1640],
+    caption: sampleCaption(),
+    elementIndex: 0,
+    model: 'openai/gpt-4.1',
+    imageSize: { width: 2000, height: 1000 },
+    fetchImpl: mockFetchForResponses(
+      [
+        {
+          content: {
+            desc: 'A glossy yellow cab with black trim.',
+            text: '',
+            bbox_px: [120, 400, 620, 1600],
+            color_palette: ['#facc15'],
+          },
+        },
+      ],
+      calls,
+    ),
+  });
+
+  assert.equal(result.model, 'openai/gpt-4.1');
+  assert.equal(calls[0].messages[0].content.length, 3);
+  assert.match(calls[0].messages[0].content[0].text, /zoomed-in crop image/);
 });

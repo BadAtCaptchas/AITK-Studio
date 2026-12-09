@@ -275,7 +275,7 @@ def _publish_file(source: Path, target: Path) -> None:
         os.link(source, target)
         return
     except OSError as error:
-        if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV) and getattr(error, 'winerror', None) != 1:
+        if error.errno not in (errno.EACCES, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV) and getattr(error, 'winerror', None) not in (1, 5):
             raise
     created = False
     try:

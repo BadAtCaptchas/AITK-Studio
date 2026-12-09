@@ -4,7 +4,6 @@ import { defaultTrainFolder, defaultDatasetsFolder, defaultModelsFolder } from '
 import { flushCache, normalizeBooleanSetting } from '@/server/settings';
 import { normalizeStoragePathSetting } from '@/server/pathContainment';
 import { db } from '@/server/db';
-import { isEncryptedDatasetSecretSettingKey } from '@/server/encryptedDatasetSecrets';
 import { isSecureCaptionSystemPromptSettingKey } from '@/server/secureCaptionSettings';
 import { isRemoteOllamaWorkersSettingKey } from '@/server/remoteOllamaWorkers';
 import { isDatasetWatchersSettingKey } from '@/server/datasetWatchers';
@@ -59,7 +58,7 @@ export async function GET(request: Request) {
   try {
     const settings = await db.settings.list();
     const settingsObject = settings.reduce<Record<string, unknown>>((acc, setting) => {
-      if (isEncryptedDatasetSecretSettingKey(setting.key)) return acc;
+      if (setting.key.startsWith('ENCRYPTED_DATASET_DURABLE_KEYS:')) return acc;
       if (isSecureCaptionSystemPromptSettingKey(setting.key)) return acc;
       if (isRemoteOllamaWorkersSettingKey(setting.key)) return acc;
       if (isDatasetWatchersSettingKey(setting.key)) return acc;

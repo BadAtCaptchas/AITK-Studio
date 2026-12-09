@@ -117,6 +117,7 @@ export default function JobPage() {
         <div className="flex-1"></div>
         {job && (
           <JobActionBar
+            key={job.id}
             job={job}
             onRefresh={refreshJob}
             hideView

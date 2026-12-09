@@ -1,7 +1,10 @@
 import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
 import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import path from 'path';
-import { findEncryptedDatasetRoot } from '@/server/encryptedDatasets';
+import {
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  findObsoleteEncryptedDatasetRoot,
+} from '@/server/plainDatasets';
 import { getRemoteWorker, remoteFetch } from '@/server/remoteClient';
 import { readCaptionSidecarAsync } from '@/server/captionFiles';
 import { parseRemoteDatasetAssetRef } from '@/utils/remoteDatasetRefs';
@@ -67,8 +70,8 @@ async function postCommand(request: Request) {
       return new Response('Access denied', { status: 403 });
     }
 
-    if (findEncryptedDatasetRoot(resolvedFilePath, allowedRoot)) {
-      return new Response('Encrypted captions are not served through this route', { status: 403 });
+    if (findObsoleteEncryptedDatasetRoot(resolvedFilePath, allowedRoot)) {
+      return new Response(ENCRYPTED_DATASETS_REMOVED_MESSAGE, { status: 410 });
     }
 
     return new Response(await readCaptionSidecarAsync(resolvedFilePath));

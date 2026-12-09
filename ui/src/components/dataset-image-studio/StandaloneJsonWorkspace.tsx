@@ -17,6 +17,7 @@ import {
   SlidersHorizontal,
   TriangleAlert,
   Undo2,
+  WandSparkles,
   Wrench,
   XCircle,
 } from 'lucide-react';
@@ -77,6 +78,7 @@ export type StandaloneJsonWorkspaceProps = {
   onUndo: () => void;
   onRedo: () => void;
   onFormat: () => void;
+  onNormalizeSchema?: () => void;
   onSelectSection: (sectionId: string, path: string) => void;
   onSelectElement: (elementIndex: number, path: string) => void;
 };
@@ -125,6 +127,7 @@ export function StandaloneJsonWorkspace({
   onUndo,
   onRedo,
   onFormat,
+  onNormalizeSchema,
   onSelectSection,
   onSelectElement,
 }: StandaloneJsonWorkspaceProps) {
@@ -133,8 +136,13 @@ export function StandaloneJsonWorkspace({
   const monacoRef = useRef<typeof import('monaco-editor') | null>(null);
   const decorationsRef = useRef<MonacoEditor.IEditorDecorationsCollection | null>(null);
   const cursorListenerRef = useRef<{ dispose: () => void } | null>(null);
+  const contentListenerRef = useRef<{ dispose: () => void } | null>(null);
+  const minAltVersionRef = useRef(1);
+  const maxAltVersionRef = useRef(1);
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [editorMountVersion, setEditorMountVersion] = useState(0);
+  const [editorHistoryState, setEditorHistoryState] = useState({ canUndo: false, canRedo: false });
+  const [issuesOpen, setIssuesOpen] = useState(false);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [copied, setCopied] = useState(false);
 
@@ -186,6 +194,26 @@ export function StandaloneJsonWorkspace({
     cursorListenerRef.current = editor.onDidChangeCursorPosition(event => {
       setCursor({ line: event.position.lineNumber, column: event.position.column });
     });
+    contentListenerRef.current?.dispose();
+    const initialAlt = editor.getModel()?.getAlternativeVersionId() ?? 1;
+    minAltVersionRef.current = initialAlt;
+    maxAltVersionRef.current = initialAlt;
+    setEditorHistoryState({ canUndo: false, canRedo: false });
+    contentListenerRef.current = editor.onDidChangeModelContent(event => {
+      const currentAlt = editor.getModel()?.getAlternativeVersionId() ?? 1;
+      if (!event.isUndoing && !event.isRedoing) {
+        maxAltVersionRef.current = currentAlt;
+      } else if (currentAlt > maxAltVersionRef.current) {
+        maxAltVersionRef.current = currentAlt;
+      }
+      if (currentAlt < minAltVersionRef.current) {
+        minAltVersionRef.current = currentAlt;
+      }
+      setEditorHistoryState({
+        canUndo: currentAlt > minAltVersionRef.current,
+        canRedo: currentAlt < maxAltVersionRef.current,
+      });
+    });
     const position = editor.getPosition();
     if (position) setCursor({ line: position.lineNumber, column: position.column });
     setEditorMountVersion(version => version + 1);
@@ -194,6 +222,7 @@ export function StandaloneJsonWorkspace({
   useEffect(() => {
     return () => {
       cursorListenerRef.current?.dispose();
+      contentListenerRef.current?.dispose();
       decorationsRef.current?.clear();
       if (copiedTimeoutRef.current) clearTimeout(copiedTimeoutRef.current);
     };
@@ -307,6 +336,18 @@ export function StandaloneJsonWorkspace({
   const validityLabel = validity === 'valid' ? 'Valid JSON' : validity === 'invalid' ? 'Invalid JSON' : 'Checking JSON';
   const applyDisabled = disabled || isApplying || !canApply || validity !== 'valid';
   const selectedPathLabel = selectedPath.replace(/^compositional_deconstruction\./, '') || 'document';
+  const effectiveCanUndo = editorMountVersion > 0 ? editorHistoryState.canUndo || canUndo : canUndo;
+  const effectiveCanRedo = editorMountVersion > 0 ? editorHistoryState.canRedo || canRedo : canRedo;
+  const jumpToIssue = (issue: CaptionJsonIssue) => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model || issue.line == null) return;
+    const lineNumber = clampLine(issue.line, Math.max(1, model.getLineCount()));
+    const column = Math.max(1, issue.column ?? 1);
+    editor.revealLineInCenter(lineNumber);
+    editor.setPosition({ lineNumber, column });
+    editor.focus();
+  };
 
   return (
     <section
@@ -434,7 +475,7 @@ export function StandaloneJsonWorkspace({
           <div className={classNames(styles.toolbarActions, 'flex flex-none items-center gap-1')}>
             <button
               type="button"
-              disabled={disabled || !canUndo}
+              disabled={disabled || !effectiveCanUndo}
               onClick={() => runEditorHistoryAction('undo', onUndo)}
               className="flex h-8 w-8 items-center justify-center rounded-[4px] text-gray-400 transition-colors hover:bg-gray-900 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:cursor-not-allowed disabled:opacity-30"
               title="Undo JSON change"
@@ -444,7 +485,7 @@ export function StandaloneJsonWorkspace({
             </button>
             <button
               type="button"
-              disabled={disabled || !canRedo}
+              disabled={disabled || !effectiveCanRedo}
               onClick={() => runEditorHistoryAction('redo', onRedo)}
               className="flex h-8 w-8 items-center justify-center rounded-[4px] text-gray-400 transition-colors hover:bg-gray-900 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:cursor-not-allowed disabled:opacity-30"
               title="Redo JSON change"
@@ -466,6 +507,19 @@ export function StandaloneJsonWorkspace({
                 <Clipboard className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
+            {onNormalizeSchema ? (
+              <button
+                type="button"
+                disabled={disabled || validity !== 'valid'}
+                onClick={onNormalizeSchema}
+                className="inline-flex h-8 items-center gap-1 rounded-[4px] border border-gray-800 bg-gray-900 px-2 text-[11px] font-medium text-brand-200 transition-colors hover:border-brand-700 hover:text-brand-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-300 disabled:cursor-not-allowed disabled:opacity-30"
+                title="Normalize Ideogram 4 schema key ordering, medium token, palette hexes, and bboxes"
+                aria-label="Normalize Ideogram schema"
+              >
+                <WandSparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                Normalize
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={disabled}
@@ -536,13 +590,52 @@ export function StandaloneJsonWorkspace({
           />
         </div>
 
+        {issuesOpen && (errors.length > 0 || warnings.length > 0) ? (
+          <div className="max-h-36 flex-none overflow-y-auto border-t border-gray-800 bg-gray-950 px-4 py-2 text-[11px]">
+            <ul className="space-y-1">
+              {errors.map((issue, idx) => (
+                <li key={`err-${idx}`}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToIssue(issue)}
+                    className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-red-300 hover:bg-red-950/30"
+                  >
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                    <span className="min-w-0 flex-1">{issue.message}</span>
+                    {issue.line ? <span className="tabular-nums text-gray-500">Ln {issue.line}</span> : null}
+                  </button>
+                </li>
+              ))}
+              {warnings.map((issue, idx) => (
+                <li key={`warn-${idx}`}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToIssue(issue)}
+                    className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-amber-200 hover:bg-amber-950/25"
+                  >
+                    <TriangleAlert className="mt-0.5 h-3.5 w-3.5 flex-none text-amber-400" />
+                    <span className="min-w-0 flex-1">{issue.message}</span>
+                    {issue.line ? <span className="tabular-nums text-gray-500">Ln {issue.line}</span> : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
         <footer
           className={classNames(
             styles.status,
             'flex h-7 flex-none items-center border-t border-gray-800 bg-gray-900 px-4 text-[10px] text-gray-400',
           )}
         >
-          <div className="flex items-center gap-3" title={problemsTitle}>
+          <button
+            type="button"
+            onClick={() => setIssuesOpen(open => !open)}
+            disabled={errors.length === 0 && warnings.length === 0}
+            className="flex items-center gap-3 hover:text-gray-200 disabled:cursor-default"
+            title={problemsTitle}
+          >
             <span
               className={classNames(
                 'inline-flex items-center gap-1',
@@ -565,7 +658,7 @@ export function StandaloneJsonWorkspace({
               <TriangleAlert className="h-3.5 w-3.5" aria-hidden="true" />
               {warnings.length} {warnings.length === 1 ? 'warning' : 'warnings'}
             </span>
-          </div>
+          </button>
 
           <div className="ml-auto flex items-center gap-5 tabular-nums">
             <span>

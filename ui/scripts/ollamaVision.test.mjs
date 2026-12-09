@@ -52,11 +52,12 @@ function emptyElementCaption() {
 }
 
 test('Ollama model normalization defaults to recommended Qwen vision model', () => {
-  assert.equal(DEFAULT_OLLAMA_VISION_MODEL, 'qwen3.5:35b');
+  assert.equal(DEFAULT_OLLAMA_VISION_MODEL, 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF');
+  assert.ok(OLLAMA_VISION_MODELS.includes('AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF'));
   assert.ok(OLLAMA_VISION_MODELS.includes('gemma4:31b'));
   assert.ok(OLLAMA_VISION_MODELS.includes('gemma4:26b'));
-  assert.equal(normalizeOllamaVisionModel(''), 'qwen3.5:35b');
-  assert.equal(normalizeOllamaVisionModel(null), 'qwen3.5:35b');
+  assert.equal(normalizeOllamaVisionModel(''), 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF');
+  assert.equal(normalizeOllamaVisionModel(null), 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF');
   assert.equal(normalizeOllamaVisionModel('custom-vision:latest'), 'custom-vision:latest');
 });
 
@@ -79,7 +80,7 @@ test('generateOllamaBoxPatches parses JSON and normalizes pixel boxes', async ()
     },
   });
 
-  assert.equal(result.model, 'qwen3.5:35b');
+  assert.equal(result.model, 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF');
   assert.deepEqual(result.boxes, [{ elementIndex: 0, bbox: [100, 190, 640, 820], color_palette: ['#FACC15'] }]);
   assert.deepEqual(result.generatedElements, []);
   assert.equal(calls[0].imageBase64, 'aW1n');
@@ -127,7 +128,7 @@ test('generateOllamaLayerCaption handles no-box targets and color palettes', asy
       }),
   });
 
-  assert.equal(result.model, 'qwen3.5:35b');
+  assert.equal(result.model, 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF');
   assert.equal(result.desc, 'A yellow taxi roof sign with black letters.');
   assert.equal(result.text, 'TAXI');
   assert.deepEqual(result.bbox, [80, 450, 150, 610]);
@@ -146,14 +147,17 @@ test('generateRemoteOllamaVisionCaption calls direct Ollama endpoint with option
       const headers = new Headers(init.headers);
       assert.equal(headers.get('Authorization'), `Bearer ${token}`);
       if (String(url).endsWith('/api/tags')) {
-        return new Response(JSON.stringify({ models: [{ model: 'qwen3.5:35b' }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ models: [{ model: 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF' }] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
       }
       if (String(url).endsWith('/api/generate')) {
         const body = JSON.parse(init.body);
-        assert.equal(body.model, 'qwen3.5:35b');
+        assert.equal(body.model, 'AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF');
         assert.equal(body.prompt, 'Return boxes.');
         assert.equal(body.images[0], 'aW1n');
         assert.match(body.system, /NSFW/);

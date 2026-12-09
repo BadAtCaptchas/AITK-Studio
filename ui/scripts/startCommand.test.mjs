@@ -95,6 +95,27 @@ test('a failed start releases ownership so the same command can be retried', asy
   assert.equal(starts, 1);
 });
 
+test('a post-failure edit rotating attempt_id does not trick idempotentStart into skipping launch', async () => {
+  const f = fixture();
+  await assert.rejects(
+    f.client().idempotentStart('job', 'edit-after-fail', async () => {
+      throw new Error('preflight failed');
+    }),
+    /preflight failed/,
+  );
+  // Simulate claimJobMaintenance('editing') rotating attempt_id while leaving status 'stopped'.
+  f.job.attempt_id = 'maintenance-edit-attempt';
+  f.job.status = 'stopped';
+  let starts = 0;
+  const started = await f.client().idempotentStart('job', 'edit-after-fail', async () => {
+    starts++;
+    f.job.status = 'queued';
+    return structuredClone(f.job);
+  });
+  assert.equal(starts, 1);
+  assert.equal(started.status, 'queued');
+});
+
 test('waiting is bounded and cannot steal a live operation lease', async () => {
   const f = fixture();
   const owner = await f.lease.acquireProcessLease('busy');

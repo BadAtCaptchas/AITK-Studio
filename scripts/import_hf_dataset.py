@@ -164,13 +164,8 @@ def is_image_like_value(value: Any):
     if PILImage is not None and isinstance(value, PILImage.Image):
         return True
     if isinstance(value, dict):
-        if value.get("bytes") is not None:
-            return True
-        path_value = value.get("path") or value.get("src")
-        return isinstance(path_value, str) and bool(path_value)
-    if isinstance(value, (str, Path)):
-        extension = Path(str(value).split("?", 1)[0]).suffix.lower()
-        return extension in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
+        raw_bytes = value.get("bytes")
+        return isinstance(raw_bytes, (bytes, bytearray, memoryview)) and len(raw_bytes) > 0
     return False
 
 
@@ -281,18 +276,11 @@ def pil_image_from_value(value: Any):
 
     if isinstance(value, dict):
         source_value = value.get("path") or value.get("src")
-        source = str(source_value) if source_value else None
-        if value.get("bytes") is not None:
-            image = PILImage.open(io.BytesIO(value["bytes"]))
+        source = os.path.basename(str(source_value)) if source_value else None
+        raw_bytes = value.get("bytes")
+        if isinstance(raw_bytes, (bytes, bytearray, memoryview)) and len(raw_bytes) > 0:
+            image = PILImage.open(io.BytesIO(bytes(raw_bytes)))
             return image, source
-        if source and os.path.isfile(source):
-            image = PILImage.open(source)
-            return image, source
-
-    if isinstance(value, (str, Path)) and os.path.isfile(str(value)):
-        source = str(value)
-        image = PILImage.open(source)
-        return image, source
 
     return None, source
 
@@ -477,6 +465,7 @@ def run_import(payload: dict[str, Any]):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
+    parser.add_argument("--output-json", default=None)
     args = parser.parse_args()
 
     payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
@@ -488,7 +477,11 @@ def main():
             result = run_import(payload)
         else:
             raise HfDatasetImportError("Invalid action.")
-        print(json.dumps(result, ensure_ascii=False))
+        serialized = json.dumps(result, ensure_ascii=False)
+        if args.output_json:
+            Path(args.output_json).write_text(serialized, encoding="utf-8")
+        else:
+            print(serialized)
     except Exception as error:
         print(str(error), file=sys.stderr, flush=True)
         raise

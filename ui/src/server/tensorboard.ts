@@ -145,9 +145,16 @@ function isManagedTensorBoardRunning() {
   return managedTensorBoard !== null && managedTensorBoard.exitCode === null && managedTensorBoard.signalCode === null;
 }
 
-function isPortListening(port: number) {
+function resolveTensorBoardProbeHost(bindHost = getTensorBoardHost()): string {
+  const trimmed = bindHost.trim();
+  if (!trimmed || trimmed === '0.0.0.0') return '127.0.0.1';
+  if (trimmed === '::' || trimmed === '::0' || trimmed === '[::]') return '::1';
+  return trimmed.replace(/^\[|\]$/g, '');
+}
+
+function isPortListening(port: number, bindHost = getTensorBoardHost()) {
   return new Promise<boolean>(resolve => {
-    const socket = net.createConnection({ host: '127.0.0.1', port });
+    const socket = net.createConnection({ host: resolveTensorBoardProbeHost(bindHost), port });
     let settled = false;
 
     const finish = (value: boolean) => {
@@ -211,15 +218,15 @@ function waitForChildExit(child: ChildProcess, timeoutMs: number) {
   });
 }
 
-async function waitForPort(port: number, timeoutMs = 5000) {
+async function waitForPort(port: number, timeoutMs = 5000, bindHost = getTensorBoardHost()) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    if (await isPortListening(port)) {
+    if (await isPortListening(port, bindHost)) {
       return true;
     }
     await delay(250);
   }
-  return isPortListening(port);
+  return isPortListening(port, bindHost);
 }
 
 function writeTensorBoardStatusEvent(pythonPath: string, logDir: string) {
@@ -418,8 +425,9 @@ async function startTensorBoardInternal(trainingRoot: string): Promise<TensorBoa
     };
   }
 
-  const started = await waitForPort(port, 15000);
+  const started = await waitForPort(port, 15000, getTensorBoardHost());
   if (!started) {
+    await stopTensorBoard();
     if (getExplicitTensorBoardEnabled() === null) {
       autoDisabledReason = 'TensorBoard did not start';
       return getTensorBoardStatus(trainingRoot);

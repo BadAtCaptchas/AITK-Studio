@@ -1,8 +1,7 @@
+import { ArchiveDownloadError, createRequestedArchive, type ArchiveRequest } from '@/server/archiveDownloads';
 import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import { createRequestedArchive, type ArchiveRequest } from '@/server/archiveDownloads';
 import { DatasetScopeError } from '@/server/datasetScope';
-
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 function isArchiveRequest(value: unknown): value is ArchiveRequest {
   if (!value || typeof value !== 'object') return false;
@@ -18,7 +17,13 @@ async function postCommand(request: Request) {
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Failed to create archive';
     const status =
-      error instanceof DatasetScopeError ? error.status : /not found|empty|no captions/i.test(message) ? 404 : 400;
+      error instanceof ArchiveDownloadError
+        ? error.status
+        : error instanceof DatasetScopeError
+          ? error.status
+          : /not found|empty|no captions/i.test(message)
+            ? 404
+            : 400;
     return Response.json({ error: message }, { status });
   }
 }

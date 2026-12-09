@@ -46,7 +46,13 @@ function fixture(race = false) {
   const commandInput = load('../src/server/commandInput.ts', {
     '../utils/obsoleteWorkspaceGuard': load('../src/utils/obsoleteWorkspaceGuard.ts'),
   });
-  const operations = load('../src/server/operations.ts', { crypto, './db': { db }, './processLease': lease, './commandInput': commandInput });
+  const operations = load('../src/server/operations.ts', {
+    crypto,
+    './db': { db },
+    './processLease': lease,
+    './commandInput': commandInput,
+    './plainDatasets': { assertNotEncryptedDatasetPayload: () => {} },
+  });
   return { records, operations };
 }
 const input = jobID => ({ kind: 'remote-start', jobID, configHash: 'fixture', durableKeys: false, needsEphemeralKeys: false });

@@ -1473,7 +1473,7 @@ class SDTrainer(BaseSDTrainProcess):
 
 
         time_gap = (t_frac - r_frac)[:, None, None, None].to(dtype)
-        time_gap.clamp(min=1e-4)
+        time_gap = time_gap.clamp(min=1e-4)
         u_shifted = u_pred + time_gap * du_dt
         # u_shifted = u_pred + du_dt / time_gap
         # u_shifted = u_pred
@@ -2106,8 +2106,9 @@ class SDTrainer(BaseSDTrainProcess):
                     # expand to match latents
                     mask_multiplier = mask_multiplier.expand(-1, noisy_latents.shape[1], -1, -1)
                     mask_multiplier = mask_multiplier.to(self.device_torch, dtype=dtype).detach()
-                    # make avg 1.0
-                    mask_multiplier = mask_multiplier / mask_multiplier.mean()
+                    # make avg 1.0 without dividing by zero on empty/all-black masks
+                    mask_mean = mask_multiplier.mean().clamp_min(1e-6)
+                    mask_multiplier = mask_multiplier / mask_mean
 
         def get_adapter_multiplier():
             if self.adapter and isinstance(self.adapter, T2IAdapter):

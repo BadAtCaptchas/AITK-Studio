@@ -31,10 +31,9 @@ function jobConfig(folderPath) {
 test('same-worker plain remote datasets are not imported on central save', () => {
   const ref = makeRemoteDatasetRef('worker-1', 'cats');
 
-  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'worker-1', false), false);
-  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'worker-2', false), true);
-  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'local', false), true);
-  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'worker-1', true), true);
+  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'worker-1'), false);
+  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'worker-2'), true);
+  assert.equal(shouldImportRemoteDatasetForWorker(ref, 'local'), true);
 });
 
 test('same-worker remote dataset refs rewrite to worker-local paths', () => {
@@ -53,7 +52,7 @@ test('same-worker remote dataset refs rewrite to worker-local paths', () => {
   const rewritten = rewriteSameWorkerRemoteDatasetRefs(config, {
     workerID: 'worker-1',
     workerName: 'Remote One',
-    datasets: [{ name: 'cats', encrypted: false, path: '/remote/datasets/cats' }],
+    datasets: [{ name: 'cats', path: '/remote/datasets/cats' }],
   });
 
   assert.equal(rewritten.config.process[0].datasets[0].folder_path, '/remote/datasets/cats');
@@ -77,23 +76,9 @@ test('different-worker refs are left for import or transfer handling', () => {
   assert.equal(
     rewriteSameWorkerRemoteDatasetRefs(config, {
       workerID: 'worker-1',
-      datasets: [{ name: 'cats', encrypted: false, path: '/remote/datasets/cats' }],
+      datasets: [{ name: 'cats', path: '/remote/datasets/cats' }],
     }),
     config,
-  );
-});
-
-test('encrypted same-worker refs fail clearly if they survive client import', () => {
-  const ref = makeRemoteDatasetRef('worker-1', 'locked');
-
-  assert.throws(
-    () =>
-      rewriteSameWorkerRemoteDatasetRefs(jobConfig(ref), {
-        workerID: 'worker-1',
-        workerName: 'Remote One',
-        datasets: [{ name: 'locked', encrypted: true, path: '/remote/datasets/locked' }],
-      }),
-    /Encrypted remote dataset "locked" must be imported/,
   );
 });
 
@@ -105,7 +90,7 @@ test('missing same-worker dataset paths fail clearly', () => {
       rewriteSameWorkerRemoteDatasetRefs(jobConfig(ref), {
         workerID: 'worker-1',
         workerName: 'Remote One',
-        datasets: [{ name: 'cats', encrypted: false }],
+        datasets: [{ name: 'cats' }],
       }),
     /did not report a local path/,
   );

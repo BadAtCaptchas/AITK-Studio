@@ -23,6 +23,8 @@ export type OllamaGenerateOptions = {
   systemPrompt?: string;
   prompt: string;
   imageBase64: string;
+  extraImageBase64s?: string[];
+  format?: 'json';
   maxNewTokens?: number;
 };
 
@@ -377,15 +379,24 @@ export async function generateOllamaImageCaption(options: OllamaGenerateOptions,
   if (!options.imageBase64) throw new Error('Image payload is required');
 
   const imageBase64 = await prepareOllamaImageBase64(options.imageBase64);
+  const extraImages = Array.isArray(options.extraImageBase64s)
+    ? await Promise.all(
+        options.extraImageBase64s
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map(item => prepareOllamaImageBase64(item)),
+      )
+    : [];
+  const allImages = [imageBase64, ...extraImages];
 
   await ensureOllamaModel(model, endpoint);
 
   const generateBody: Record<string, unknown> = {
     model,
     prompt,
-    images: [imageBase64],
+    images: allImages,
     stream: false,
     keep_alive: '10m',
+    ...(options.format === 'json' ? { format: 'json' } : {}),
   };
   if (options.systemPrompt?.trim()) {
     generateBody.system = options.systemPrompt.trim();
@@ -398,13 +409,14 @@ export async function generateOllamaImageCaption(options: OllamaGenerateOptions,
   messages.push({
     role: 'user',
     content: prompt,
-    images: [imageBase64],
+    images: allImages,
   });
   const chatBody: Record<string, unknown> = {
     model,
     messages,
     stream: false,
     keep_alive: '10m',
+    ...(options.format === 'json' ? { format: 'json' } : {}),
   };
 
   const attempts: OllamaGenerationAttempt[] = [];

@@ -84,7 +84,7 @@ class LazyImageLoaderTest(unittest.TestCase):
 
     def test_legacy_marker_is_fail_closed_before_scan(self):
         (self.root / ".aitk_encrypted_dataset.json").write_text("{}")
-        with self.assertRaisesRegex(ValueError, "ENCRYPTED_DATASET_MIGRATION_REQUIRED"):
+        with self.assertRaisesRegex(ValueError, "ENCRYPTED_DATASETS_REMOVED"):
             self.make()
         self.assertFalse(self.path.exists())
 

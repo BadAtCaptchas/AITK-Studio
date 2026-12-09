@@ -104,7 +104,7 @@ export default function useSettings() {
     const handleSettingsUpdated = (event: Event) => {
       const detail = (event as CustomEvent<Partial<Settings> | undefined>).detail;
       if (detail) {
-        setSettings(normalizeSettings(detail));
+        setSettings(previous => normalizeSettings({ ...previous, ...detail }));
         setIsLoaded(true);
         setSettingsStatus('success');
         setSettingsError(null);

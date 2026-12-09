@@ -33,7 +33,7 @@ class LatentPreparationTest(unittest.TestCase):
         mark_cached_survivors([])
 
     def test_specialized_inputs_and_disabled_staging_stay_serial(self):
-        for flag in ('is_video', 'is_audio_model', 'is_layered', 'is_encrypted',
+        for flag in ('is_video', 'is_audio_model', 'is_layered',
                      'has_control_image', 'has_inpaint_image', 'has_clip_image',
                      'has_mask_image', 'has_unconditional', 'is_text_embedding_cached'):
             self.assertFalse(can_stage_latent_image(SimpleNamespace(**{flag: True})))

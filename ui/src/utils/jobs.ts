@@ -2,7 +2,6 @@ import { JobConfig } from '@/types';
 import type { Job } from '@/types';
 import { apiClient } from '@/utils/api';
 import { getDisplayPath, getDownloadUrl } from '@/utils/media';
-import type { EncryptedDatasetStartKey } from '@/types';
 import type { RemoteStartProgress } from '@/types';
 import type { AxiosProgressEvent } from 'axios';
 export type TrainingJobCheckpointExportMode = 'latest' | 'all';
@@ -55,7 +54,6 @@ export type JobModelPrefetchResult = {
   job: Job;
 };
 export type StartJobOptions = {
-  durableEncryptedDatasetKeys?: boolean;
   background?: boolean;
   idempotencyKey?: string;
   onRemoteStartProgress?: (progress: RemoteStartProgress) => void;
@@ -126,7 +124,6 @@ const runStartLikeJobAction = (
   actionPath: 'start' | 'restart-from-scratch',
   successLabel: string,
   failureLabel: string,
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[],
   options: StartJobOptions = {},
 ) => {
   return new Promise<void>((resolve, reject) => {
@@ -169,24 +166,15 @@ const runStartLikeJobAction = (
       });
   });
 };
-export const startJob = (
-  jobID: string,
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[],
-  options: StartJobOptions = {},
-) => {
-  return runStartLikeJobAction(jobID, 'start', 'Job started', 'Failed to start job.', encryptedDatasetKeys, options);
+export const startJob = (jobID: string, options: StartJobOptions = {}) => {
+  return runStartLikeJobAction(jobID, 'start', 'Job started', 'Failed to start job.', options);
 };
-export const restartJobFromScratch = (
-  jobID: string,
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[],
-  options: StartJobOptions = {},
-) => {
+export const restartJobFromScratch = (jobID: string, options: StartJobOptions = {}) => {
   return runStartLikeJobAction(
     jobID,
     'restart-from-scratch',
     'Job restarted from scratch',
     'Failed to restart job from scratch.',
-    encryptedDatasetKeys,
     options,
   );
 };
@@ -367,8 +355,7 @@ export const getJobConfig = (job: Job) => {
   return JSON.parse(job.job_config) as JobConfig;
 };
 export const getAvaliableJobActions = (job: Job) => {
-  const jobConfig = getJobConfig(job);
-  const isStopping = job.stop && job.status === 'running';
+  const isStopping = job.status === 'stopping' || (job.stop && job.status === 'running');
   const canDelete = ['queued', 'completed', 'stopped', 'error'].includes(job.status) && !isStopping;
   const canEdit = ['queued', 'completed', 'stopped', 'error'].includes(job.status) && !isStopping;
   const canRemoveFromQueue = job.status === 'queued';

@@ -53,7 +53,7 @@ function TextResult({ url }: { url: string }) {
 }
 export default function LiveGeneratePage() {
   const { archs, groupedModelOptions, errors } = useModelArchs();
-  const { gpuList } = useGPUInfo();
+  const { gpuList, gpuData } = useGPUInfo();
   const [gpu, setGpu] = useState('0');
   const [jobs, setJobs] = useState<EngineJob[]>([]);
   const [jobID, setJobID] = useState('');
@@ -125,6 +125,7 @@ export default function LiveGeneratePage() {
   );
   useEffect(() => () => streamAbort.current?.abort(), []);
   const changeArch = (name: string) => {
+    preview.current = null;
     setArch(name);
     setControls([]);
     const definition = archs.find(item => item.name === name);
@@ -169,7 +170,17 @@ export default function LiveGeneratePage() {
             worker_id: 'local',
             job_config: {
               job: 'extension',
-              config: { name, process: [{ type: 'InferenceEngine', device: 'cuda', dtype: 'bf16', engine: {} }] },
+              config: {
+                name,
+                process: [
+                  {
+                    type: 'InferenceEngine',
+                    device: gpuData?.isMac ? 'mps' : 'cuda',
+                    dtype: 'bf16',
+                    engine: {},
+                  },
+                ],
+              },
             },
           })
         ).data;
@@ -232,6 +243,7 @@ export default function LiveGeneratePage() {
     );
   };
   const generate = async (attachID?: string) => {
+    streamAbort.current?.abort();
     const controller = new AbortController();
     streamAbort.current = controller;
     setPhase({ type: 'generating', requestID: attachID || null });
@@ -282,8 +294,10 @@ export default function LiveGeneratePage() {
     } catch (e) {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Generation failed');
     } finally {
-      streamAbort.current = null;
-      setPhase({ type: 'idle' });
+      if (streamAbort.current === controller) {
+        streamAbort.current = null;
+        setPhase({ type: 'idle' });
+      }
     }
   };
   const reconnect = async () => {
@@ -320,6 +334,7 @@ export default function LiveGeneratePage() {
           label="Engine"
           value={jobID}
           onChange={value => {
+            preview.current = null;
             setJobID(value);
             setReady(false);
             setResults([]);
@@ -452,9 +467,10 @@ export default function LiveGeneratePage() {
               disabled={!ready || busy}
               className="block mt-2"
               onChange={async e => {
+                const input = e.target;
                 try {
                   const uploaded: string[] = [];
-                  const files = Array.from(e.target.files || []);
+                  const files = Array.from(input.files || []);
                   const maxReferences = isQwenImage2(arch) ? 10 : 3;
                   if (files.length > maxReferences) throw new Error(`Choose at most ${maxReferences} references.`);
                   for (const file of files) {
@@ -470,6 +486,8 @@ export default function LiveGeneratePage() {
                   setControls(uploaded);
                 } catch (e) {
                   setError(e instanceof Error ? e.message : 'Media upload failed');
+                } finally {
+                  input.value = '';
                 }
               }}
             />

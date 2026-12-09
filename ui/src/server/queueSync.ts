@@ -18,9 +18,17 @@ export async function syncWorkerQueues(): Promise<void> {
       if ('reason' in poll) error = poll.reason;
       else {
         for (const remoteQueue of poll.value.queues) {
-          const queue = await db.queues.findByGpuIds(remoteQueue.gpu_ids, worker.id);
-          if (queue) await db.queues.update(queue.id, { is_running: remoteQueue.is_running });
-          else await db.queues.create({ worker_id: worker.id, gpu_ids: remoteQueue.gpu_ids, is_running: remoteQueue.is_running });
+          if (typeof db.queues.upsert === 'function') {
+            await db.queues.upsert({
+              worker_id: worker.id,
+              gpu_ids: remoteQueue.gpu_ids,
+              is_running: remoteQueue.is_running,
+            });
+          } else {
+            const queue = await db.queues.findByGpuIds(remoteQueue.gpu_ids, worker.id);
+            if (queue) await db.queues.update(queue.id, { is_running: remoteQueue.is_running });
+            else await db.queues.create({ worker_id: worker.id, gpu_ids: remoteQueue.gpu_ids, is_running: remoteQueue.is_running });
+          }
         }
         const reported = new Set(poll.value.queues.map(queue => queue.gpu_ids));
         for (const saved of await db.queues.list('gpu_ids', { worker_id: worker.id })) {

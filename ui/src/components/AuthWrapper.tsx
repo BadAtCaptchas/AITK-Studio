@@ -9,6 +9,33 @@ interface AuthWrapperProps {
   children: React.ReactNode | React.ReactNode[];
 }
 
+function readLegacyAuthToken(): string | null {
+  try {
+    return window.localStorage.getItem(LEGACY_AUTH_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function clearLegacyAuthToken() {
+  try {
+    window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+  } catch {
+    // Ignore restricted WebView / private mode storage errors.
+  }
+}
+
+function authErrorMessage(error: unknown): string {
+  const status =
+    error && typeof error === 'object' && 'response' in error
+      ? (error as { response?: { status?: number } }).response?.status
+      : undefined;
+  if (status === 401 || status === 403) {
+    return 'Invalid token. Please try again.';
+  }
+  return 'Could not reach authentication server. Check that the server is running and try again.';
+}
+
 export default function AuthWrapper({ authRequired, children }: AuthWrapperProps) {
   const [token, setToken] = useState('');
   const [isAuthorizedGlobal, setIsAuthorized] = isAuthorizedState.use();
@@ -24,7 +51,7 @@ export default function AuthWrapper({ authRequired, children }: AuthWrapperProps
 
     const initializeAuth = async () => {
       if (!authRequired) {
-        window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+        clearLegacyAuthToken();
         setIsAuthorized(true);
         setIsLoading(false);
         return;
@@ -34,13 +61,13 @@ export default function AuthWrapper({ authRequired, children }: AuthWrapperProps
       try {
         const response = await apiClient.get('/api/auth');
         if (response.data?.isAuthenticated && !canceled) {
-          window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+          clearLegacyAuthToken();
           setIsAuthorized(true);
           return;
         }
-      } catch {
-        const legacyToken = window.localStorage.getItem(LEGACY_AUTH_STORAGE_KEY);
-        window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+      } catch (err) {
+        const legacyToken = readLegacyAuthToken();
+        clearLegacyAuthToken();
         if (legacyToken) {
           try {
             const response = await apiClient.post('/api/auth', { token: legacyToken });
@@ -50,6 +77,14 @@ export default function AuthWrapper({ authRequired, children }: AuthWrapperProps
             }
           } catch {
             // The login form below handles invalid or expired credentials.
+          }
+        } else if (!canceled) {
+          const status =
+            err && typeof err === 'object' && 'response' in err
+              ? (err as { response?: { status?: number } }).response?.status
+              : undefined;
+          if (status !== 401 && status !== 403) {
+            setError(authErrorMessage(err));
           }
         }
       } finally {
@@ -70,11 +105,12 @@ export default function AuthWrapper({ authRequired, children }: AuthWrapperProps
     if (isAuthorized) {
       return;
     }
-    setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (inputRef.current) {
         inputRef.current.focus();
       }
     }, 100);
+    return () => window.clearTimeout(timer);
   }, [isAuthorized]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -90,15 +126,15 @@ export default function AuthWrapper({ authRequired, children }: AuthWrapperProps
     try {
       const response = await apiClient.post('/api/auth', { token });
       if (response.data?.isAuthenticated) {
-        window.localStorage.removeItem(LEGACY_AUTH_STORAGE_KEY);
+        clearLegacyAuthToken();
         setToken('');
         setIsAuthorized(true);
         return;
       }
       setError('Invalid token. Please try again.');
-    } catch {
+    } catch (err) {
       setIsAuthorized(false);
-      setError('Invalid token. Please try again.');
+      setError(authErrorMessage(err));
     } finally {
       setIsLoading(false);
     }

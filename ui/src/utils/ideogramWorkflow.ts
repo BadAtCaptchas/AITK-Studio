@@ -1,8 +1,10 @@
 import {
   arrayToBox,
+  boxToArray,
   cloneIdeogramData,
   normalizeIdeogramColorPalette,
   parseIdeogramCaption,
+  resolveCanonicalIdeogramMedium,
   serializeIdeogramCaption,
   type IdeogramElementType,
   type NormalizedBox,
@@ -38,6 +40,7 @@ export type IdeogramWorkflowState = {
     aesthetics: string;
     lighting: string;
     photo: string;
+    artStyle?: string;
     medium: string;
     colorPalette: string[];
   };
@@ -129,7 +132,8 @@ export const DEFAULT_IDEOGRAM_WORKFLOW_STATE: IdeogramWorkflowState = {
     aesthetics: 'documentary, low-budget found-footage realism, cinematic streetwear poster',
     lighting: 'dim lighting, strong contrast, wet street reflections, practical street lights',
     photo: 'phone camera, snapshot, subtle lens distortion, visible sensor noise, handheld',
-    medium: 'product photograph',
+    artStyle: '',
+    medium: 'photograph',
     colorPalette: ['#0EA5E9', '#0891B2', '#F59E0B', '#EF4444', '#E5E7EB'],
   },
   background: 'A rain-slick downtown street at night with soft bokeh traffic lights and dark glass buildings.',
@@ -212,10 +216,10 @@ function cleanElement(raw: unknown): IdeogramWorkflowElement | null {
   const type: IdeogramElementType = raw.type === 'text' ? 'text' : 'obj';
   const text = cleanText(raw.text).trim();
   const desc = cleanText(raw.desc || raw.description || text, type === 'text' ? text : 'Visible object').trim();
-  const palette = normalizeIdeogramColorPalette(raw.color_palette || raw.colorPalette || raw.palette);
+  const palette = normalizeIdeogramColorPalette(raw.color_palette || raw.colorPalette || raw.palette, 5);
   return {
     type,
-    bbox: [box.y1, box.x1, box.y2, box.x2],
+    bbox: boxToArray(box),
     ...(type === 'text' ? { text } : {}),
     desc: desc || (type === 'text' ? text : 'Visible object'),
     ...(palette.length > 0 ? { color_palette: palette } : {}),
@@ -224,6 +228,14 @@ function cleanElement(raw: unknown): IdeogramWorkflowElement | null {
 
 export function cloneIdeogramWorkflowState(state: IdeogramWorkflowState = DEFAULT_IDEOGRAM_WORKFLOW_STATE): IdeogramWorkflowState {
   const next = deepClone(state);
+  next.style = {
+    aesthetics: cleanText(next.style?.aesthetics),
+    lighting: cleanText(next.style?.lighting),
+    photo: cleanText(next.style?.photo),
+    artStyle: cleanText(next.style?.artStyle),
+    medium: cleanText(next.style?.medium, 'photograph'),
+    colorPalette: normalizeIdeogramColorPalette(next.style?.colorPalette, 16),
+  };
   next.loras = cleanLoras(next.loras);
   return next;
 }
@@ -236,29 +248,124 @@ export function updateIdeogramWorkflowElementBox(
   const next = cloneIdeogramWorkflowState(state);
   const element = next.elements[elementIndex];
   if (!element) return next;
-  element.bbox = [box.y1, box.x1, box.y2, box.x2];
+  element.bbox = boxToArray(box);
+  return next;
+}
+
+export function addIdeogramWorkflowElement(
+  state: IdeogramWorkflowState,
+  type: IdeogramElementType,
+  box?: NormalizedBox,
+): { state: IdeogramWorkflowState; index: number } {
+  const next = cloneIdeogramWorkflowState(state);
+  const index = next.elements.length;
+  const offset = Math.min(120 + index * 45, 360);
+  const bbox = box
+    ? boxToArray(box)
+    : type === 'text'
+      ? ([offset, 180, offset + 150, 820] as [number, number, number, number])
+      : ([offset + 120, 220, offset + 420, 800] as [number, number, number, number]);
+  next.elements.push(
+    type === 'text'
+      ? {
+          type: 'text',
+          bbox,
+          text: 'NEW TEXT',
+          desc: 'Visible text layer',
+          color_palette: ['#22D3EE'],
+        }
+      : {
+          type: 'obj',
+          bbox,
+          desc: 'Visible object',
+          color_palette: ['#F59E0B'],
+        },
+  );
+  return { state: next, index };
+}
+
+export function duplicateIdeogramWorkflowElement(
+  state: IdeogramWorkflowState,
+  elementIndex: number,
+): { state: IdeogramWorkflowState; index: number } {
+  const next = cloneIdeogramWorkflowState(state);
+  const source = next.elements[elementIndex];
+  if (!source) return { state: next, index: Math.max(0, next.elements.length - 1) };
+  const [y1, x1, y2, x2] = source.bbox;
+  const width = x2 - x1;
+  const height = y2 - y1;
+  const shiftX = x2 + 24 <= 1000 ? 24 : Math.max(-x1, -24);
+  const shiftY = y2 + 24 <= 1000 ? 24 : Math.max(-y1, -24);
+  const nextX1 = Math.max(0, Math.min(1000 - width, x1 + shiftX));
+  const nextY1 = Math.max(0, Math.min(1000 - height, y1 + shiftY));
+  const clone: IdeogramWorkflowElement = {
+    ...deepClone(source),
+    bbox: boxToArray({
+      y1: nextY1,
+      x1: nextX1,
+      y2: nextY1 + height,
+      x2: nextX1 + width,
+    }),
+  };
+  const insertAt = elementIndex + 1;
+  next.elements.splice(insertAt, 0, clone);
+  return { state: next, index: insertAt };
+}
+
+export function moveIdeogramWorkflowElement(
+  state: IdeogramWorkflowState,
+  fromIndex: number,
+  toIndex: number,
+): IdeogramWorkflowState {
+  const next = cloneIdeogramWorkflowState(state);
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= next.elements.length ||
+    toIndex >= next.elements.length ||
+    fromIndex === toIndex
+  ) {
+    return next;
+  }
+  const [moved] = next.elements.splice(fromIndex, 1);
+  if (moved) {
+    next.elements.splice(toIndex, 0, moved);
+  }
   return next;
 }
 
 export function stateToIdeogramData(state: IdeogramWorkflowState) {
+  const rawMedium = cleanText(state.style.medium).trim();
+  const canonicalMedium =
+    resolveCanonicalIdeogramMedium(rawMedium) ??
+    (cleanText(state.style.artStyle).trim() && !cleanText(state.style.photo).trim() ? 'illustration' : 'photograph');
+  const isPhoto = canonicalMedium === 'photograph';
+  const photo = cleanText(state.style.photo);
+  const artStyle = cleanText(state.style.artStyle);
+
   return {
     high_level_description: state.highLevelDescription,
     style_description: {
       aesthetics: state.style.aesthetics,
       lighting: state.style.lighting,
-      photo: state.style.photo,
-      medium: state.style.medium,
-      color_palette: normalizeIdeogramColorPalette(state.style.colorPalette),
+      medium: canonicalMedium,
+      ...(isPhoto ? { photo: photo || artStyle } : { art_style: artStyle || photo }),
+      color_palette: normalizeIdeogramColorPalette(state.style.colorPalette, 16),
     },
     compositional_deconstruction: {
       background: state.background,
-      elements: state.elements.map(element => ({
-        type: element.type,
-        bbox: element.bbox,
-        ...(element.type === 'text' ? { text: element.text || '' } : {}),
-        desc: element.desc,
-        ...(element.color_palette?.length ? { color_palette: normalizeIdeogramColorPalette(element.color_palette) } : {}),
-      })),
+      elements: state.elements.map(element => {
+        const box = arrayToBox(element.bbox);
+        return {
+          type: element.type,
+          bbox: box ? boxToArray(box) : element.bbox,
+          ...(element.type === 'text' ? { text: element.text || '' } : {}),
+          desc: element.desc,
+          ...(element.color_palette?.length
+            ? { color_palette: normalizeIdeogramColorPalette(element.color_palette, 5) }
+            : {}),
+        };
+      }),
     },
   };
 }
@@ -275,19 +382,33 @@ export function ideogramDataToState(
   next.highLevelDescription = cleanText(data.high_level_description, next.highLevelDescription);
 
   const style = isRecord(data.style_description) ? data.style_description : {};
+  const rawMedium = cleanText(style.medium).trim();
+  const hasExplicitArtStyle = typeof style.art_style === 'string' && style.art_style.trim().length > 0;
+  const hasExplicitPhoto = typeof style.photo === 'string' && style.photo.trim().length > 0;
+  const canonicalMedium =
+    resolveCanonicalIdeogramMedium(rawMedium) ??
+    (hasExplicitArtStyle && !hasExplicitPhoto
+      ? 'illustration'
+      : resolveCanonicalIdeogramMedium(next.style.medium) ?? 'photograph');
+  const isPhoto = canonicalMedium === 'photograph';
+
   next.style = {
     aesthetics: cleanText(style.aesthetics, next.style.aesthetics),
     lighting: cleanText(style.lighting, next.style.lighting),
-    photo: cleanText(style.photo, next.style.photo),
-    medium: cleanText(style.medium, next.style.medium),
-    colorPalette: normalizeIdeogramColorPalette(style.color_palette || next.style.colorPalette),
+    photo: isPhoto ? cleanText(style.photo, hasExplicitArtStyle ? cleanText(style.art_style) : next.style.photo) : '',
+    artStyle: !isPhoto ? cleanText(style.art_style, hasExplicitPhoto ? cleanText(style.photo) : next.style.artStyle || '') : '',
+    medium: canonicalMedium,
+    colorPalette: Array.isArray(style.color_palette)
+      ? normalizeIdeogramColorPalette(style.color_palette, 16)
+      : normalizeIdeogramColorPalette(next.style.colorPalette, 16),
   };
 
   const composition = isRecord(data.compositional_deconstruction) ? data.compositional_deconstruction : {};
   next.background = cleanText(composition.background, next.background);
   if (Array.isArray(composition.elements)) {
-    const elements = composition.elements.map(cleanElement).filter((item): item is IdeogramWorkflowElement => item !== null);
-    if (elements.length > 0) next.elements = elements;
+    next.elements = composition.elements
+      .map(cleanElement)
+      .filter((item): item is IdeogramWorkflowElement => item !== null);
   }
   return next;
 }

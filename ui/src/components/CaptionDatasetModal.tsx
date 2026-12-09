@@ -23,7 +23,6 @@ export interface CaptionDatasetModalState {
   datasetPath: string;
   jobId?: string | null;
   cloneId?: string | null;
-  encryptedDatasetKeyB64?: string | null;
   datasetName?: string | null;
   rootCaption?: string | null;
   preset?: 'ideogram_json' | null;
@@ -36,7 +35,6 @@ export const openCaptionDatasetModal = (
   options?: {
     jobId?: string | null;
     cloneId?: string | null;
-    encryptedDatasetKeyB64?: string | null;
     datasetName?: string | null;
     rootCaption?: string | null;
     preset?: 'ideogram_json' | null;
@@ -47,7 +45,6 @@ export const openCaptionDatasetModal = (
     onClose,
     jobId: options?.jobId ?? null,
     cloneId: options?.cloneId ?? null,
-    encryptedDatasetKeyB64: options?.encryptedDatasetKeyB64 ?? null,
     datasetName: options?.datasetName ?? null,
     rootCaption: options?.rootCaption !== undefined ? (options.rootCaption ?? '') : undefined,
     preset: options?.preset ?? null,
@@ -135,7 +132,6 @@ function CaptionDatasetDialog({ modalInfo, onClose }: { modalInfo: CaptionDatase
   const [launchCheckpoint, setLaunchCheckpoint] = useState<CaptionLaunchCheckpoint | null>(null);
   const [pendingCreate, setPendingCreate] = useState<PendingCaptionCreate | null>(null);
   const clearLaunchError = useRef<(() => void) | null>(null);
-  const [allowDurableEncryptedResume, setAllowDurableEncryptedResume] = useState(false);
   const { gpuList, isGPUInfoLoaded } = useGPUInfo(null, null, 'local');
   const isSavingRef = useRef(false);
   const systemPromptTouchedRef = useRef(false);
@@ -232,12 +228,6 @@ function CaptionDatasetDialog({ modalInfo, onClose }: { modalInfo: CaptionDatase
       clearLaunchError.current = reportWorkflowError('Dataset path is missing. Please try again.');
       return;
     }
-    if (jobConfig.config.process[0].type === 'OpenRouterCaptioner' && modalInfo.encryptedDatasetKeyB64) {
-      clearLaunchError.current = reportWorkflowError(
-        'OpenRouter captioning is not supported for encrypted datasets. Caption an unencrypted copy, then encrypt it afterward if needed.',
-      );
-      return;
-    }
     isSavingRef.current = true;
     setIsSaving(true);
     let stage: 'prepare' | 'save' | 'start' | 'queue' = 'prepare';
@@ -322,13 +312,7 @@ function CaptionDatasetDialog({ modalInfo, onClose }: { modalInfo: CaptionDatase
         // Persist the command identity before sending: a lost response is not a rejection.
         checkpoint = { ...checkpoint, startState: 'uncertain' };
         if (mountedRef.current) setLaunchCheckpoint(checkpoint);
-        await startJob(
-          checkpoint.id,
-          modalInfo.encryptedDatasetKeyB64
-            ? [{ datasetPath: checkpoint.jobRef, keyB64: modalInfo.encryptedDatasetKeyB64 }]
-            : undefined,
-          { durableEncryptedDatasetKeys: allowDurableEncryptedResume, idempotencyKey: checkpoint.startKey },
-        );
+        await startJob(checkpoint.id, { idempotencyKey: checkpoint.startKey });
         checkpoint = { ...checkpoint, startState: 'started' };
         if (mountedRef.current) setLaunchCheckpoint(checkpoint);
       }
@@ -443,7 +427,6 @@ function CaptionDatasetDialog({ modalInfo, onClose }: { modalInfo: CaptionDatase
                     jobConfig={jobConfig}
                     setJobConfig={setJobConfig}
                     datasetPath={modalInfo?.datasetPath || ''}
-                    encryptedDatasetKeyB64={modalInfo?.encryptedDatasetKeyB64}
                     gpuIDs={gpuIDs}
                     setGpuIDs={setGpuIDs}
                     gpuList={gpuList}
@@ -476,23 +459,6 @@ function CaptionDatasetDialog({ modalInfo, onClose }: { modalInfo: CaptionDatase
           )}
 
           <div className="mt-6 flex justify-end space-x-3">
-            {modalInfo?.encryptedDatasetKeyB64 && (
-              <label className="mr-auto flex max-w-md items-start gap-2 text-sm text-gray-300">
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  checked={allowDurableEncryptedResume}
-                  disabled={inputsLocked}
-                  onChange={e => setAllowDurableEncryptedResume(e.target.checked)}
-                />
-                <span>
-                  Allow durable encrypted resume
-                  <span className="block text-xs text-gray-500">
-                    Stores a wrapped dataset key on the server until the job completes or is deleted.
-                  </span>
-                </span>
-              </label>
-            )}
             <button type="button" className="operator-button" onClick={handleClose}>
               Cancel
             </button>

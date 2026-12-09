@@ -781,9 +781,9 @@ test('library and utility workspaces retain usable controls in both themes and r
 }) => {
   test.setTimeout(240_000);
   const datasets = [
-    { name: 'Portrait studies', encrypted: false, itemCount: 48, captionedItemCount: 48, missingCaptionCount: 0 },
-    { name: 'Product materials', encrypted: false, itemCount: 126, captionedItemCount: 119, missingCaptionCount: 7 },
-    { name: 'Private collection', encrypted: true },
+    { name: 'Portrait studies', itemCount: 48, captionedItemCount: 48, missingCaptionCount: 0 },
+    { name: 'Product materials', itemCount: 126, captionedItemCount: 119, missingCaptionCount: 7 },
+    { name: 'Studio archive', itemCount: 0, captionedItemCount: 0, missingCaptionCount: 0 },
   ] satisfies DatasetSummary[];
   const surfaces = [
     { path: '/models', heading: 'Models', name: 'models' },

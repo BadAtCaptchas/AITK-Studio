@@ -15,7 +15,6 @@ import {
   OfflineModeError,
 } from './networkPolicy';
 import { activeOperationForResource } from './operations';
-import { clearDurableEncryptedDatasetKeys, getDurableKeySnapshot } from './encryptedDatasetSecrets';
 import { getJobRemoteCaptionState } from './remoteCaptionJobs';
 import {
   collectDatasetReferences,
@@ -570,16 +569,55 @@ async function resolveRemoteMirrorName(worker: WorkerNodeRecord, remoteJob: Job,
   return `${baseName} (${worker.name}, ${remoteJob.id.slice(0, 8)})`;
 }
 
-async function upsertRemoteJobMirror(worker: WorkerNodeRecord, remoteJob: Job) {
-  const existing = await db.jobs.findByRemoteId(worker.id, remoteJob.id);
-  if (existing && (['editing', 'deleting', 'restarting', 'remote-starting'].includes(existing.status) || await activeOperationForResource(`job:${existing.id}`))) return existing;
-  const keySnapshot = existing ? await getDurableKeySnapshot(existing.id) : null;
-  const name = await resolveRemoteMirrorName(worker, remoteJob, existing?.id);
-  const patch = remoteJobPatch(remoteJob, worker.id, remoteJob.id, name, existing);
+let remoteMirrorWriteChain: Promise<void> = Promise.resolve();
 
-  const synced = existing
-    ? await db.jobs.updateIf(existing.id, { attempt_id: existing.attempt_id ?? null, status: existing.status, updated_at: new Date(existing.updated_at) }, patch) || existing
-    : await db.jobs.create({
+function withSerializedRemoteMirrorWrite<T>(work: () => Promise<T>): Promise<T> {
+  const next = remoteMirrorWriteChain.then(work, work);
+  remoteMirrorWriteChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function hasPendingUnlinkedRemoteStartForWorker(workerId: string, remoteJobName: string): Promise<boolean> {
+  const starting = await db.jobs.list({ worker_id: workerId, status: 'remote-starting' });
+  for (const candidate of starting) {
+    if (!candidate.remote_job_id && (candidate.name === remoteJobName || await activeOperationForResource(`job:${candidate.id}`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function upsertRemoteJobMirror(worker: WorkerNodeRecord, remoteJob: Job): Promise<Job | null> {
+  return withSerializedRemoteMirrorWrite(async () => {
+    const existing = await db.jobs.findByRemoteId(worker.id, remoteJob.id);
+    if (
+      existing &&
+      (['editing', 'deleting', 'restarting', 'remote-starting'].includes(existing.status) ||
+        (await activeOperationForResource(`job:${existing.id}`)))
+    ) {
+      return existing;
+    }
+    if (!existing && (await hasPendingUnlinkedRemoteStartForWorker(worker.id, remoteJob.name))) {
+      return null;
+    }
+    const name = await resolveRemoteMirrorName(worker, remoteJob, existing?.id);
+    const patch = remoteJobPatch(remoteJob, worker.id, remoteJob.id, name, existing);
+
+    if (existing) {
+      return (
+        (await db.jobs.updateIf(
+          existing.id,
+          { attempt_id: existing.attempt_id ?? null, status: existing.status, updated_at: new Date(existing.updated_at) },
+          patch,
+        )) || existing
+      );
+    }
+
+    try {
+      return await db.jobs.create({
         name: patch.name,
         worker_id: patch.worker_id,
         remote_job_id: patch.remote_job_id,
@@ -600,21 +638,25 @@ async function upsertRemoteJobMirror(worker: WorkerNodeRecord, remoteJob: Job) {
         remote_sync_at: patch.remote_sync_at,
         remote_error: patch.remote_error,
       });
-
-  if (remoteJob.status === 'completed' && !getJobRemoteCaptionState(synced)) {
-    await clearDurableEncryptedDatasetKeys(synced.id, keySnapshot).catch(error =>
-      console.error('Error clearing durable encrypted dataset keys:', error),
-    );
-  }
-
-  return synced;
+    } catch (error: unknown) {
+      const raced = await db.jobs.findByRemoteId(worker.id, remoteJob.id);
+      if (raced) return raced;
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') {
+        const fallbackName = `${patch.name} [${worker.id.slice(0, 6)}:${remoteJob.id.slice(0, 6)}]`;
+        return db.jobs.create({
+          ...patch,
+          name: fallbackName,
+        });
+      }
+      throw error;
+    }
+  });
 }
 
 export async function syncRemoteJob(localJob: Job, options: { background?: boolean } = {}) {
   if (isLocalWorker(localJob.worker_id) || !localJob.remote_job_id || ['editing', 'deleting', 'restarting'].includes(localJob.status)) return localJob;
   if (options.background !== false && await activeOperationForResource(`job:${localJob.id}`)) return localJob;
 
-  const keySnapshot = await getDurableKeySnapshot(localJob.id);
   try {
     const worker = await getRemoteWorker(localJob.worker_id);
     let remoteJob: Job | null;
@@ -641,11 +683,6 @@ export async function syncRemoteJob(localJob: Job, options: { background?: boole
       remoteJobPatch(remoteJob, worker.id, remoteJob.id, name, localJobForPatch),
     );
     if (!synced) return latestLocalJob || localJob;
-    if (remoteJob.status === 'completed' && !getJobRemoteCaptionState(synced)) {
-      await clearDurableEncryptedDatasetKeys(localJob.id, keySnapshot).catch(error =>
-        console.error('Error clearing durable encrypted dataset keys:', error),
-      );
-    }
     return synced;
   } catch (error) {
     if (isRemoteJobMissingError(error)) {
@@ -719,7 +756,9 @@ export async function discoverRemoteJobs(jobType?: string | null) {
         const syncedJobs = await Promise.all(
           (data.jobs || []).map(remoteJob => upsertRemoteJobMirror(worker, remoteJob)),
         );
-        syncedJobs.forEach(job => syncedJobIds.add(job.id));
+        syncedJobs.forEach(job => {
+          if (job) syncedJobIds.add(job.id);
+        });
         clearRemoteDiscoveryErrorLog(workerRecord.id);
       } catch (error) {
         logRemoteDiscoveryError(workerRecord.id, workerRecord.name, error);
@@ -990,10 +1029,10 @@ export async function uploadDatasetArchiveToWorker(
     uploadID,
     parseResult(value) {
       if (!isRecord(value) || !isRecord(value.dataset) || typeof value.dataset.name !== 'string' || !value.dataset.name ||
-          typeof value.dataset.encrypted !== 'boolean' || typeof value.path !== 'string' || !value.path || typeof value.renamed !== 'boolean' ||
+          (value.dataset.encrypted !== undefined && value.dataset.encrypted !== false) || typeof value.path !== 'string' || !value.path || typeof value.renamed !== 'boolean' ||
           (value.dataset.path !== undefined && typeof value.dataset.path !== 'string'))
         throw new Error('Worker returned an invalid imported dataset');
-      return { dataset: { name: value.dataset.name, encrypted: value.dataset.encrypted, ...(typeof value.dataset.path === 'string' ? { path: value.dataset.path } : {}) }, path: value.path, renamed: value.renamed };
+      return { dataset: { name: value.dataset.name, ...(typeof value.dataset.path === 'string' ? { path: value.dataset.path } : {}) }, path: value.path, renamed: value.renamed };
     },
   });
 }

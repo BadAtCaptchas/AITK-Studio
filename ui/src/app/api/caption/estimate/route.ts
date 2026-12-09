@@ -3,7 +3,11 @@ import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import fs from 'fs';
 import path from 'path';
 import { getDatasetsRoot } from '@/server/settings';
-import { isEncryptedDatasetFolder } from '@/server/encryptedDatasets';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+} from '@/server/plainDatasets';
 import { REMOTE_CAPTION_MEDIA_EXTENSIONS, resolveDatasetDirectoryInsideRoot } from '@/server/remoteCaptionSecurity';
 import { getOpenRouterCaptionPricing } from '@/server/openRouterPricing';
 
@@ -57,14 +61,11 @@ async function postCommand(request: Request) {
 
     const datasetsRoot = await getDatasetsRoot();
     const resolvedDatasetPath = await resolveDatasetDirectoryInsideRoot(path.resolve(datasetPath), datasetsRoot);
-    const encrypted = isEncryptedDatasetFolder(resolvedDatasetPath);
-    if (encrypted) {
-      return Response.json({
-        encrypted: true,
-        mediaCount: null,
-        estimatedCostUsd: null,
-        error: 'Cost estimates are unavailable while the encrypted dataset catalog is locked.',
-      });
+    if (isObsoleteEncryptedDatasetFolder(resolvedDatasetPath)) {
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
     }
 
     const captionExtension = normalizeExtension(body?.captionExtension, 'txt');
@@ -75,7 +76,6 @@ async function postCommand(request: Request) {
     const provider = typeof body?.provider === 'string' ? body.provider : '';
     if (provider !== 'openrouter') {
       return Response.json({
-        encrypted: false,
         mediaCount,
         estimatedCostUsd: 0,
         pricing: null,
@@ -86,7 +86,6 @@ async function postCommand(request: Request) {
     const pricing = model ? await getOpenRouterCaptionPricing(model) : null;
     if (!pricing) {
       return Response.json({
-        encrypted: false,
         mediaCount,
         estimatedCostUsd: null,
         pricing: null,
@@ -107,7 +106,6 @@ async function postCommand(request: Request) {
       mediaCount * inputTokensPerFile * pricing.prompt + mediaCount * outputTokensPerFile * pricing.completion;
 
     return Response.json({
-      encrypted: false,
       mediaCount,
       estimatedCostUsd,
       pricing,

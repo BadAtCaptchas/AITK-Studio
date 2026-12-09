@@ -10,7 +10,8 @@ const require = createRequire(import.meta.url);
 const captions = require('../dist/src/server/randomPromptCaptions.js');
 const commandInput = require('../dist/src/server/commandInput.js');
 const scopeModule = require('../dist/src/server/datasetScope.js');
-const encrypted = require('../dist/src/server/encryptedDatasets.js');
+const plainDatasets = require('../dist/src/server/plainDatasets.js');
+const remoteClientModule = require('../dist/src/server/remoteClient.js');
 const refs = require('../dist/src/utils/remoteDatasetRefs.js');
 const obsolete = require('../dist/src/utils/obsoleteWorkspaceGuard.js');
 const { RemoteClientError } = require('../dist/src/server/remoteClient.js');
@@ -56,12 +57,9 @@ function fixture(t, remoteResult) {
     'fs/promises': fs.promises,
     path,
     './commandInput': commandInput,
-    './encryptedDatasets': encrypted,
+    './plainDatasets': plainDatasets,
     './datasetScope': scope,
-    './datasetDecryption': {
-      DATASET_MIGRATION_MESSAGE: 'Decrypt legacy datasets first',
-      DATASET_MIGRATION_REQUIRED: 'DATASET_MIGRATION_REQUIRED',
-    },
+    './remoteClient': remoteClientModule,
   });
   const { POST } = loadSource('../src/app/api/datasets/randomPrompt/route.ts', {
     '@/server/plainDatasetCommand': plain,
@@ -71,9 +69,10 @@ function fixture(t, remoteResult) {
     path,
     crypto: require('node:crypto'),
     '@/server/datasetScope': scope,
+    '@/server/datasetImages': require('../dist/src/server/datasetImages.js'),
     '@/server/randomPromptCaptions': captions,
     '@/server/remoteRandomPrompt': remote,
-    '@/server/encryptedDatasets': encrypted,
+    '@/server/plainDatasets': plainDatasets,
   });
   return {
     root,
@@ -192,7 +191,7 @@ test('invalid selections cannot forward traversal or nested remote references', 
   assert.equal(state.calls.length, 0);
 });
 
-test('the job form includes remote selections and still excludes encrypted datasets', () => {
+test('the job form includes local and remote selections while excluding placeholders', () => {
   const source = ts.createSourceFile(
     'SimpleJob.tsx',
     fs.readFileSync(new URL('../src/app/jobs/new/SimpleJob.tsx', import.meta.url), 'utf8'),
@@ -200,7 +199,7 @@ test('the job form includes remote selections and still excludes encrypted datas
     true,
     ts.ScriptKind.TSX,
   );
-  const names = new Set(['randomPromptDatasets', 'accessibleRandomPromptDatasets', 'canImportRandomPrompt']);
+  const names = new Set(['randomPromptDatasets', 'canImportRandomPrompt']);
   const declarations = [];
   function visit(node) {
     if (ts.isVariableDeclaration(node) && names.has(node.name.getText(source)))
@@ -208,7 +207,7 @@ test('the job form includes remote selections and still excludes encrypted datas
     ts.forEachChild(node, visit);
   }
   visit(source);
-  assert.equal(declarations.length, 3);
+  assert.equal(declarations.length, 2);
   const code = ts.transpileModule(declarations.join('\n'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -218,22 +217,23 @@ test('the job form includes remote selections and still excludes encrypted datas
     'jobConfig',
     'datasetOptions',
     'defaultDatasetConfig',
-    'encryptedKeyRefreshKey',
-    'getRememberedEncryptedDatasetKey',
-    'parseRemoteDatasetRef',
-    `${code}\nreturn { accessibleRandomPromptDatasets, canImportRandomPrompt };`,
+    `${code}\nreturn { randomPromptDatasets, canImportRandomPrompt };`,
   );
-  for (const encrypted of [false, true]) {
-    const result = evaluate(
-      fn => fn(),
-      { config: { process: [{ datasets: [{ folder_path: folderPath }] }] } },
-      [{ value: folderPath, source: 'remote', encrypted }],
-      { folder_path: '/placeholder' },
-      0,
-      () => null,
-      refs.parseRemoteDatasetRef,
-    );
-    assert.equal(result.canImportRandomPrompt, !encrypted);
-    assert.equal(result.accessibleRandomPromptDatasets.length, encrypted ? 0 : 1);
-  }
+  const remoteResult = evaluate(
+    fn => fn(),
+    { config: { process: [{ datasets: [{ folder_path: folderPath }] }] } },
+    [{ value: folderPath, source: 'remote' }],
+    { folder_path: '/placeholder' },
+  );
+  assert.equal(remoteResult.canImportRandomPrompt, true);
+  assert.equal(remoteResult.randomPromptDatasets.length, 1);
+
+  const placeholderResult = evaluate(
+    fn => fn(),
+    { config: { process: [{ datasets: [{ folder_path: '/placeholder' }] }] } },
+    [],
+    { folder_path: '/placeholder' },
+  );
+  assert.equal(placeholderResult.canImportRandomPrompt, false);
+  assert.equal(placeholderResult.randomPromptDatasets.length, 0);
 });

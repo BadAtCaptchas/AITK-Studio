@@ -24,7 +24,7 @@ test('single-image recaption returns validated OpenRouter text captions', async 
   const calls = [];
   const result = await generateSingleImageRecaption({
     provider: 'openrouter',
-    model: 'x-ai/grok-4.3',
+    model: 'x-ai/grok-4.7',
     outputFormat: 'text',
     prompt: 'caption it',
     imageDataUrl: 'data:image/png;base64,abc',
@@ -40,7 +40,7 @@ test('single-image recaption returns validated OpenRouter text captions', async 
 test('single-image recaption removes triple dash separators from generated captions', async () => {
   const result = await generateSingleImageRecaption({
     provider: 'openrouter',
-    model: 'x-ai/grok-4.3',
+    model: 'x-ai/grok-4.7',
     outputFormat: 'text',
     prompt: 'caption it',
     imageDataUrl: 'data:image/png;base64,abc',
@@ -56,7 +56,7 @@ test('single-image recaption rejects refusal captions', async () => {
     () =>
       generateSingleImageRecaption({
         provider: 'openrouter',
-        model: 'x-ai/grok-4.3',
+        model: 'x-ai/grok-4.7',
         outputFormat: 'text',
         prompt: 'caption it',
         imageDataUrl: 'data:image/png;base64,abc',

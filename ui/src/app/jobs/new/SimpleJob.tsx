@@ -77,7 +77,6 @@ import {
 } from '@/utils/krea2TextFusion';
 import TrainingPhasesEditor from './TrainingPhasesEditor';
 import { apiClient } from '@/utils/api';
-import { getRememberedEncryptedDatasetKey } from '@/utils/encryptedDatasets';
 import { normalizeDetectedCaptionExt } from '@/utils/jobDatasetDefaults';
 import { setNestedValue } from '@/utils/hooks';
 import TrainingSectionNav, { revealTrainingField } from './TrainingSectionNav';
@@ -101,7 +100,6 @@ type Props = {
   runId: string | null;
   datasetOptions: Array<
     SelectOption & {
-      encrypted?: boolean;
       name?: string;
       source?: 'local' | 'remote';
       worker_id?: string;
@@ -160,7 +158,6 @@ export default function SimpleJob({
         item.level === 'error' && item.target.label === label && (index === undefined || item.target.index === index),
     )?.message;
   const [randomPromptLoadingIndex, setRandomPromptLoadingIndex] = useState<number | null>(null);
-  const [encryptedKeyRefreshKey, setEncryptedKeyRefreshKey] = useState(0);
   const baseLoraFileInputRef = useRef<HTMLInputElement | null>(null);
   const [baseLoraUploadStatus, setBaseLoraUploadStatus] = useState<'idle' | 'uploading' | 'success' | 'error'>('idle');
   const [baseLoraUploadMessage, setBaseLoraUploadMessage] = useState('');
@@ -309,46 +306,20 @@ export default function SimpleJob({
     return jobConfig.config.process[0].datasets
       .map(dataset => {
         const option = datasetOptions.find(item => item.value === dataset.folder_path);
-        const encrypted = option?.encrypted === true;
-        const keyB64 = encrypted
-          ? getRememberedEncryptedDatasetKey(dataset.folder_path) ||
-            (option?.name ? getRememberedEncryptedDatasetKey(option.name) : null)
-          : null;
         return {
           folderPath: dataset.folder_path,
           captionExt: dataset.caption_ext,
           defaultCaption: dataset.default_caption,
-          encrypted,
-          keyB64,
           label: option?.label || dataset.folder_path,
         };
       })
-      .filter(
-        dataset => dataset.folderPath && dataset.folderPath !== defaultDatasetConfig.folder_path,
-      );
-  }, [datasetOptions, encryptedKeyRefreshKey, jobConfig.config.process[0].datasets]);
-  const accessibleRandomPromptDatasets = useMemo(
-    () => randomPromptDatasets.filter(dataset => !dataset.encrypted),
-    [randomPromptDatasets],
-  );
+      .filter(dataset => dataset.folderPath && dataset.folderPath !== defaultDatasetConfig.folder_path);
+  }, [datasetOptions, jobConfig.config.process[0].datasets]);
   const randomPromptDisabledReason = useMemo(() => {
     if (randomPromptDatasets.length === 0) return 'Select a dataset before importing a random prompt';
-    if (accessibleRandomPromptDatasets.length === 0) {
-      return 'Decrypt the legacy dataset to a plain copy before importing random prompts';
-    }
     return 'Import random prompt from dataset';
-  }, [accessibleRandomPromptDatasets.length, randomPromptDatasets.length]);
-  const canImportRandomPrompt = randomPromptDatasets.length > 0 && accessibleRandomPromptDatasets.length > 0;
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const refreshRememberedKeys = () => setEncryptedKeyRefreshKey(value => value + 1);
-    window.addEventListener('focus', refreshRememberedKeys);
-    document.addEventListener('visibilitychange', refreshRememberedKeys);
-    return () => {
-      window.removeEventListener('focus', refreshRememberedKeys);
-      document.removeEventListener('visibilitychange', refreshRememberedKeys);
-    };
-  }, []);
+  }, [randomPromptDatasets.length]);
+  const canImportRandomPrompt = randomPromptDatasets.length > 0;
   useEffect(() => {
     if (!textEncoderTrainingEnabled) return;
     if (trainConfig.unload_text_encoder) {
@@ -415,13 +386,11 @@ export default function SimpleJob({
     setJobConfig(prompt, `config.process[0].sample.samples[${sampleIndex}].prompt`);
   };
   const importRandomPromptFromDataset = async (sampleIndex: number) => {
-    const datasets = accessibleRandomPromptDatasets
-      .filter(dataset => !dataset.encrypted)
-      .map(dataset => ({
-        folderPath: dataset.folderPath,
-        captionExt: dataset.captionExt,
-        defaultCaption: dataset.defaultCaption,
-      }));
+    const datasets = randomPromptDatasets.map(dataset => ({
+      folderPath: dataset.folderPath,
+      captionExt: dataset.captionExt,
+      defaultCaption: dataset.defaultCaption,
+    }));
     if (datasets.length === 0) {
       reportWorkflowError(randomPromptDisabledReason);
       return;
@@ -463,7 +432,7 @@ export default function SimpleJob({
     setBaseLoraUploadStatus('uploading');
     setBaseLoraUploadMessage('');
     try {
-      const response = await uploadLoraFile(file);
+      const response = await uploadLoraFile(file, { workerID });
       const uploaded = response.data?.lora;
       if (!uploaded?.path) {
         throw new Error('Upload did not return a LoRA path.');
@@ -1254,6 +1223,65 @@ export default function SimpleJob({
                 </div>,
               )}
 
+              {!disableSections.includes('slider') &&
+                renderDisclosure(
+                  'job-slider',
+                  'Concept slider',
+                  'Target class, contrastive prompts, and guidance strengths',
+                  SlidersHorizontal,
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2 xl:grid-cols-4">
+                      <TextInput
+                        label="Target class"
+                        value={processConfig.slider?.target_class ?? ''}
+                        onChange={value => setJobConfig(value, 'config.process[0].slider.target_class')}
+                        placeholder="person"
+                        error={fieldError('Target class')}
+                        required
+                      />
+                      <TextInput
+                        label="Anchor class"
+                        value={processConfig.slider?.anchor_class ?? ''}
+                        onChange={value => setJobConfig(value, 'config.process[0].slider.anchor_class')}
+                        placeholder="Optional anchor class"
+                      />
+                      <NumberInput
+                        label="Guidance strength"
+                        value={processConfig.slider?.guidance_strength ?? 3}
+                        onChange={value => setJobConfig(value ?? 3, 'config.process[0].slider.guidance_strength')}
+                        placeholder="3.0"
+                        min={0}
+                      />
+                      <NumberInput
+                        label="Anchor strength"
+                        value={processConfig.slider?.anchor_strength ?? 1}
+                        onChange={value => setJobConfig(value ?? 1, 'config.process[0].slider.anchor_strength')}
+                        placeholder="1.0"
+                        min={0}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 gap-x-5 gap-y-3 md:grid-cols-2">
+                      <TextAreaInput
+                        label="Positive prompt"
+                        value={processConfig.slider?.positive_prompt ?? ''}
+                        onChange={value => setJobConfig(value, 'config.process[0].slider.positive_prompt')}
+                        placeholder="person who is happy"
+                        error={fieldError('Positive prompt')}
+                        required
+                      />
+                      <TextAreaInput
+                        label="Negative prompt"
+                        value={processConfig.slider?.negative_prompt ?? ''}
+                        onChange={value => setJobConfig(value, 'config.process[0].slider.negative_prompt')}
+                        placeholder="person who is sad"
+                        error={fieldError('Negative prompt')}
+                        required
+                      />
+                    </div>
+                  </div>,
+                  true,
+                )}
+
               {renderDisclosure(
                 'job-optimizer',
                 'Optimizer',
@@ -2016,21 +2044,32 @@ export default function SimpleJob({
                       )}
                       <TextInput
                         label="Seed"
-                        value={sample.seed ? `${sample.seed}` : ''}
-                        onChange={value =>
+                        value={sample.seed != null ? `${sample.seed}` : ''}
+                        onChange={value => {
+                          const cleaned = value.replace(/\D/g, '');
+                          const parsed = cleaned ? Number.parseInt(cleaned, 10) : Number.NaN;
                           setJobConfig(
-                            value ? parseInt(value.replace(/\D/g, '')) || undefined : undefined,
+                            Number.isFinite(parsed) ? parsed : undefined,
                             `config.process[0].sample.samples[${i}].seed`,
-                          )
-                        }
+                          );
+                        }}
                         placeholder={`${sampleConfig.seed} default`}
                       />
                       <TextInput
                         label="LoRA scale"
-                        value={sample.network_multiplier ? `${sample.network_multiplier}` : ''}
-                        onChange={value =>
-                          setJobConfig(value || undefined, `config.process[0].sample.samples[${i}].network_multiplier`)
-                        }
+                        value={sample.network_multiplier != null ? `${sample.network_multiplier}` : ''}
+                        onChange={value => {
+                          const trimmed = value.trim();
+                          if (!trimmed) {
+                            setJobConfig(undefined, `config.process[0].sample.samples[${i}].network_multiplier`);
+                            return;
+                          }
+                          const parsed = Number(trimmed);
+                          setJobConfig(
+                            Number.isFinite(parsed) ? parsed : trimmed,
+                            `config.process[0].sample.samples[${i}].network_multiplier`,
+                          );
+                        }}
                         placeholder="1.0 default"
                       />
                     </div>

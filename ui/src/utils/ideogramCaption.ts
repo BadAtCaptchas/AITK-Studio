@@ -33,6 +33,25 @@ export type ImageSize = {
   height: number;
 };
 
+export const IDEOGRAM_MEDIUM_OPTIONS = [
+  'photograph',
+  'illustration',
+  '3d_render',
+  'painting',
+  'graphic_design',
+] as const;
+
+export type IdeogramMedium = (typeof IDEOGRAM_MEDIUM_OPTIONS)[number];
+
+export type IdeogramStyleDescriptionPatch = {
+  medium?: string;
+  aesthetics?: string;
+  lighting?: string;
+  photo?: string;
+  art_style?: string;
+  color_palette?: string[];
+};
+
 export type IdeogramCaptionParse =
   | {
       kind: 'ideogram';
@@ -57,7 +76,7 @@ const COMPOSITION_ORDER = ['background', 'elements'];
 const ELEMENT_OBJ_ORDER = ['type', 'bbox', 'desc', 'color_palette'];
 const ELEMENT_TEXT_ORDER = ['type', 'bbox', 'text', 'desc', 'color_palette'];
 const DEFAULT_COLORS = ['#22D3EE', '#F59E0B', '#A3E635', '#FB7185', '#818CF8', '#34D399'];
-const MEDIUM_OPTIONS = ['photograph', 'illustration', '3d_render', 'painting', 'graphic_design'];
+const MEDIUM_OPTIONS: readonly string[] = IDEOGRAM_MEDIUM_OPTIONS;
 const MEDIUM_ALIASES: Record<string, string> = {
   photograph: 'photograph',
   photo: 'photograph',
@@ -90,11 +109,31 @@ function orderRecord(source: Record<string, any>, preferredOrder: string[]) {
   return next;
 }
 
-function canonMedium(value: unknown) {
+export function canonicalizeIdeogramMedium(value: unknown) {
   if (typeof value !== 'string') return value;
   const trimmed = value.trim();
   const key = trimmed.replace(/\.+$/, '').trim().toLowerCase();
   return MEDIUM_ALIASES[key] ?? trimmed;
+}
+
+export function resolveCanonicalIdeogramMedium(value: unknown): IdeogramMedium | null {
+  if (typeof value !== 'string') return null;
+  const canon = canonicalizeIdeogramMedium(value);
+  if (typeof canon !== 'string' || !canon) return null;
+  if ((IDEOGRAM_MEDIUM_OPTIONS as readonly string[]).includes(canon)) {
+    return canon as IdeogramMedium;
+  }
+  const lower = canon.toLowerCase();
+  if (/\b(photo|photograph|camera|dslr|snapshot)\b/.test(lower)) return 'photograph';
+  if (/\b(3d|cgi|render|octane|blender|unreal)\b/.test(lower)) return '3d_render';
+  if (/\b(paint|painting|watercolor|oil|acrylic|gouache)\b/.test(lower)) return 'painting';
+  if (/\b(graphic|poster|logo|vector|typography|layout|infographic)\b/.test(lower)) return 'graphic_design';
+  if (/\b(illustrat|anime|comic|sketch|drawing|cartoon|manga)\b/.test(lower)) return 'illustration';
+  return null;
+}
+
+function canonMedium(value: unknown) {
+  return canonicalizeIdeogramMedium(value);
 }
 
 function styleHasPhotoCues(value: Record<string, any>) {
@@ -146,7 +185,7 @@ function normalizeStyleDescription(value: unknown) {
   return orderRecord(next, photoBranch ? STYLE_PHOTO_ORDER : STYLE_ART_ORDER);
 }
 
-function normalizeElement(value: unknown) {
+function normalizeElement(value: unknown, imageSize?: ImageSize) {
   if (!isRecord(value)) return value;
   const next = { ...value };
   const rawBoxTuple =
@@ -157,8 +196,18 @@ function normalizeElement(value: unknown) {
       : Array.isArray(next.bbox_px)
         ? 'bbox_px'
         : 'bboxPx';
-    next.bbox = boxToArray(arrayToBox(rawBoxTuple, undefined, source) || { y1: 0, x1: 0, y2: 0, x2: 0 });
+    const parsedBox = arrayToBox(rawBoxTuple, imageSize, source);
+    if (parsedBox) {
+      next.bbox = boxToArray(parsedBox);
+    } else if (!Array.isArray(next.bbox)) {
+      delete next.bbox;
+    }
+  } else if (next.bbox == null) {
+    delete next.bbox;
   }
+  delete next.bbox_px;
+  delete next.bboxPx;
+
   if (typeof next.label === 'string') {
     if (next.type === 'text') {
       if (typeof next.text !== 'string' || !next.text.trim()) next.text = next.label;
@@ -167,8 +216,15 @@ function normalizeElement(value: unknown) {
     }
     delete next.label;
   }
-  if (next.type === 'text' && !Object.prototype.hasOwnProperty.call(next, 'text')) {
-    next.text = '';
+  if (next.type === 'text') {
+    if (!Object.prototype.hasOwnProperty.call(next, 'text') || next.text == null) {
+      next.text = '';
+    }
+  } else if (next.text == null || next.text === '') {
+    delete next.text;
+  }
+  if (next.desc == null) {
+    next.desc = '';
   }
   const palette = normalizeIdeogramColorPalette(next.color_palette, 5);
   if (palette.length > 0) next.color_palette = palette;
@@ -177,22 +233,23 @@ function normalizeElement(value: unknown) {
   return orderRecord(next, order);
 }
 
-function normalizeComposition(value: unknown) {
+function normalizeComposition(value: unknown, imageSize?: ImageSize) {
   if (!isRecord(value)) return value;
   const next = { ...value };
   if (Array.isArray(next.elements)) {
-    next.elements = next.elements.map(normalizeElement);
+    next.elements = next.elements.map(element => normalizeElement(element, imageSize));
   }
   return orderRecord(next, COMPOSITION_ORDER);
 }
 
-export function normalizeIdeogramCaption(data: Record<string, any>) {
+export function normalizeIdeogramCaption(data: Record<string, any>, imageSize?: ImageSize) {
   const next = { ...data };
+  delete next.aspect_ratio;
   if (Object.prototype.hasOwnProperty.call(next, 'style_description')) {
     next.style_description = normalizeStyleDescription(next.style_description);
   }
   if (Object.prototype.hasOwnProperty.call(next, 'compositional_deconstruction')) {
-    next.compositional_deconstruction = normalizeComposition(next.compositional_deconstruction);
+    next.compositional_deconstruction = normalizeComposition(next.compositional_deconstruction, imageSize);
   }
   return orderRecord(next, TOP_LEVEL_ORDER);
 }
@@ -213,8 +270,13 @@ export function normalizeBox(box: NormalizedBox): NormalizedBox {
 
 type BoxSource = 'bbox' | 'bbox_px' | 'bboxPx';
 
-function valuesAreFractional(values: number[]) {
-  return values.every(value => value >= 0 && value <= 1);
+function valuesAreFractional(values: number[], rawItems: readonly unknown[]) {
+  if (!values.every(value => value >= 0 && value <= 1)) return false;
+  return values.some(
+    (value, index) =>
+      !Number.isInteger(value) ||
+      (typeof rawItems[index] === 'string' && String(rawItems[index]).trim().includes('.')),
+  );
 }
 
 function asNormalizedNumber(value: unknown): number | null {
@@ -231,7 +293,7 @@ export function arrayToBox(value: unknown, imageSize?: ImageSize, source: BoxSou
   const values = value.map(item => asNormalizedNumber(item));
   if (values.some(item => item == null)) return null;
   const numericValues = values as number[];
-  const isFractional = valuesAreFractional(numericValues);
+  const isFractional = valuesAreFractional(numericValues, value);
   const bboxExceedsNormalizedRange = numericValues.some(value => value > 1000);
   const hasImageSize = imageSize && imageSize.width > 0 && imageSize.height > 0;
   const shouldScaleFromImage = (source !== 'bbox' || bboxExceedsNormalizedRange) && hasImageSize;
@@ -433,8 +495,8 @@ export function extractIdeogramBoxes(data: unknown, imageSize?: ImageSize): Ideo
   return boxes;
 }
 
-export function serializeIdeogramCaption(data: Record<string, any>) {
-  return JSON.stringify(normalizeIdeogramCaption(data), null, 2);
+export function serializeIdeogramCaption(data: Record<string, any>, imageSize?: ImageSize) {
+  return JSON.stringify(normalizeIdeogramCaption(data, imageSize), null, 2);
 }
 
 export function cloneIdeogramData(data: Record<string, any>) {
@@ -651,4 +713,70 @@ export function mergeIdeogramPaletteColors(data: Record<string, unknown>, keepCo
 
 export function updateIdeogramHighLevelDescription(data: Record<string, any>, value: string) {
   data.high_level_description = value;
+}
+
+export function updateIdeogramBackground(data: Record<string, any>, value: string) {
+  const currentComposition = isRecord(data.compositional_deconstruction) ? data.compositional_deconstruction : {};
+  data.compositional_deconstruction = {
+    ...currentComposition,
+    background: value,
+    elements: Array.isArray(currentComposition.elements) ? currentComposition.elements : [],
+  };
+}
+
+export function updateIdeogramStyleDescription(data: Record<string, any>, patch: IdeogramStyleDescriptionPatch) {
+  const current = isRecord(data.style_description) ? { ...data.style_description } : {};
+  if (patch.aesthetics !== undefined) current.aesthetics = patch.aesthetics;
+  if (patch.lighting !== undefined) current.lighting = patch.lighting;
+
+  if (patch.medium !== undefined) {
+    const canon = canonicalizeIdeogramMedium(patch.medium);
+    current.medium = typeof canon === 'string' && canon ? canon : 'photograph';
+  }
+
+  const effectiveMedium = canonicalizeIdeogramMedium(current.medium);
+  const isPhoto = typeof effectiveMedium === 'string' ? effectiveMedium === 'photograph' : !('art_style' in current);
+
+  if (patch.photo !== undefined) {
+    current.photo = patch.photo;
+  }
+  if (patch.art_style !== undefined) {
+    current.art_style = patch.art_style;
+  }
+
+  if (isPhoto) {
+    const carry = current.photo || current.art_style || 'photograph';
+    delete current.art_style;
+    current.photo = carry;
+  } else {
+    const carry = current.art_style || current.photo || 'illustration';
+    delete current.photo;
+    current.art_style = carry;
+  }
+
+  if (patch.color_palette !== undefined) {
+    const clean = normalizeIdeogramColorPalette(patch.color_palette, 16);
+    if (clean.length > 0) current.color_palette = clean;
+    else delete current.color_palette;
+  }
+
+  data.style_description = normalizeStyleDescription(current);
+}
+
+export function createBlankIdeogramCaption(seedDescription = '', palette: string[] = []): Record<string, any> {
+  const cleanPalette = normalizeIdeogramColorPalette(palette, 16);
+  return normalizeIdeogramCaption({
+    high_level_description: seedDescription.trim(),
+    style_description: {
+      aesthetics: '',
+      lighting: '',
+      photo: 'photograph',
+      medium: 'photograph',
+      ...(cleanPalette.length > 0 ? { color_palette: cleanPalette } : {}),
+    },
+    compositional_deconstruction: {
+      background: '',
+      elements: [],
+    },
+  });
 }

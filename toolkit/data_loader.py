@@ -28,7 +28,7 @@ from toolkit.size_database import SizeDatabase
 from toolkit.print import print_acc
 from toolkit.text_embedding_cache import job_text_embedding_cache
 from toolkit.accelerator import get_accelerator
-from toolkit.encrypted_dataset import is_encrypted_dataset_path
+from toolkit.paths import ENCRYPTED_DATASETS_REMOVED_MESSAGE, is_obsolete_encrypted_dataset_path
 from toolkit.layered_dataset import discover_layered_samples, validate_layered_config
 
 import platform
@@ -399,8 +399,8 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
             allow_lazy: bool = True,
     ):
         source_path = dataset_config.dataset_path or dataset_config.folder_path
-        if dataset_config.encrypted or (source_path and is_encrypted_dataset_path(source_path)):
-            raise ValueError('ENCRYPTED_DATASET_MIGRATION_REQUIRED: decrypt this dataset to a plain copy in Studio before training')
+        if getattr(dataset_config, 'encrypted', False) or (source_path and is_obsolete_encrypted_dataset_path(source_path)):
+            raise ValueError(ENCRYPTED_DATASETS_REMOVED_MESSAGE)
         self.dataset_config = dataset_config
         self.is_layered = dataset_config.type == 'layered_image'
         if self.is_layered:

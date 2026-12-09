@@ -1,16 +1,15 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
+import { DatasetScopeError } from '@/server/datasetScope';
 import {
-  encryptedOpenRouterUploadImageDataUrl,
   nonNegativeIntegerFromValue,
   plainOpenRouterImageDataUrl,
   positiveNumberFromValue,
 } from '@/server/openRouterImageData';
 import { generateOpenRouterLayerCaption } from '@/server/openRouterLayerCaption';
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
+import { ENCRYPTED_DATASETS_REMOVED_CODE, ENCRYPTED_DATASETS_REMOVED_MESSAGE } from '@/server/plainDatasets';
 import { getOpenRouterApiKey } from '@/server/settings';
-import { DatasetScopeError } from '@/server/datasetScope';
-
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 function requiredElementIndex(value: unknown) {
   const elementIndex = nonNegativeIntegerFromValue(value);
@@ -20,39 +19,25 @@ function requiredElementIndex(value: unknown) {
 
 async function postCommand(request: Request) {
   try {
-    const apiKey = await getOpenRouterApiKey();
     const contentType = request.headers.get('content-type') || '';
-    let caption = '';
-    let model: string | null = null;
-    let elementIndex = 0;
-    let imageWidth: number | null = null;
-    let imageHeight: number | null = null;
-    let imageDataUrl = '';
-
     if (contentType.includes('multipart/form-data')) {
-      const formData = assertGlobalPayload(await request.formData());
-
-      caption = String(formData.get('caption') || '');
-      model = String(formData.get('model') || '');
-      elementIndex = requiredElementIndex(formData.get('elementIndex'));
-      imageWidth = positiveNumberFromValue(formData.get('imageWidth'));
-      imageHeight = positiveNumberFromValue(formData.get('imageHeight'));
-      if (!imageWidth || !imageHeight) {
-        throw new Error('Image width and height are required for Caption Layer.');
-      }
-      imageDataUrl = await encryptedOpenRouterUploadImageDataUrl(formData, 'Caption Layer');
-    } else {
-      const body = assertGlobalPayload(await readJsonCommand(request));
-      caption = typeof body?.caption === 'string' ? body.caption : '';
-      model = typeof body?.model === 'string' ? body.model : '';
-      elementIndex = requiredElementIndex(body?.elementIndex);
-      imageWidth = positiveNumberFromValue(body?.imageWidth);
-      imageHeight = positiveNumberFromValue(body?.imageHeight);
-      if (!imageWidth || !imageHeight) {
-        throw new Error('Image width and height are required for Caption Layer.');
-      }
-      imageDataUrl = await plainOpenRouterImageDataUrl(body?.imgPath, 'Caption Layer');
+      return Response.json(
+        { error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE },
+        { status: 410 },
+      );
     }
+
+    const apiKey = await getOpenRouterApiKey();
+    const body = assertGlobalPayload(await readJsonCommand(request));
+    const caption = typeof body?.caption === 'string' ? body.caption : '';
+    const model = typeof body?.model === 'string' ? body.model : '';
+    const elementIndex = requiredElementIndex(body?.elementIndex);
+    const imageWidth = positiveNumberFromValue(body?.imageWidth);
+    const imageHeight = positiveNumberFromValue(body?.imageHeight);
+    if (!imageWidth || !imageHeight) {
+      throw new Error('Image width and height are required for Caption Layer.');
+    }
+    const imageDataUrl = await plainOpenRouterImageDataUrl(body?.imgPath, 'Caption Layer');
 
     const result = await generateOpenRouterLayerCaption({
       apiKey,
@@ -64,8 +49,13 @@ async function postCommand(request: Request) {
     });
 
     return Response.json(result);
-  } catch (error) {
-    const status = error instanceof DatasetScopeError ? error.status : 400;
+  } catch (error: unknown) {
+    const status =
+      error instanceof DatasetScopeError
+        ? error.status
+        : error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+          ? error.status
+          : 400;
     return Response.json(
       { error: error instanceof Error ? error.message : 'Failed to caption selected layer with OpenRouter.' },
       { status },

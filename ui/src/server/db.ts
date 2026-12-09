@@ -1296,6 +1296,29 @@ export const db = {
       return getPrisma().queue.create({ data: input });
     },
 
+    async upsert(input: QueueCreateInput): Promise<Queue> {
+      const workerId = input.worker_id ?? 'local';
+      const isRunning = input.is_running ?? false;
+      if (isMongoProvider()) {
+        const existing = await this.findByGpuIds(input.gpu_ids, workerId);
+        if (existing) {
+          return this.update(existing.id, { is_running: isRunning });
+        }
+        try {
+          return await this.create({ ...input, worker_id: workerId, is_running: isRunning });
+        } catch {
+          const raced = await this.findByGpuIds(input.gpu_ids, workerId);
+          if (raced) return this.update(raced.id, { is_running: isRunning });
+          throw new Error(`Failed to upsert queue ${workerId}:${input.gpu_ids}`);
+        }
+      }
+      return getPrisma().queue.upsert({
+        where: { worker_id_gpu_ids: { worker_id: workerId, gpu_ids: input.gpu_ids } },
+        create: { worker_id: workerId, gpu_ids: input.gpu_ids, is_running: isRunning },
+        update: { is_running: isRunning },
+      });
+    },
+
     async update(id: number, data: QueueUpdateInput): Promise<Queue> {
       if (isMongoProvider()) {
         const mongo = await getMongoDb();

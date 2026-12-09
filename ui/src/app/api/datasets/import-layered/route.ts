@@ -2,7 +2,12 @@ import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { resolveDatasetScope } from '@/server/datasetScope';
-import { resolveDatasetFolder, isEncryptedDatasetFolder } from '@/server/encryptedDatasets';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveDatasetFolder,
+} from '@/server/plainDatasets';
 import { resolveDatasetDirectoryInsideRoot } from '@/server/remoteCaptionSecurity';
 import { decodedUploadHeader, streamRequestToStagingFile } from '@/server/streamedUpload';
 import { importLayeredDocument, MAX_LAYERED_UPLOAD_BYTES } from '@/server/layeredImport';
@@ -44,8 +49,8 @@ export async function POST(request: Request) {
       resolveDatasetFolder(datasetsRoot, datasetName),
       datasetsRoot,
     );
-    if (isEncryptedDatasetFolder(folder))
-      throw new LayeredImageError('Import layered documents into an unencrypted dataset', 403);
+    if (isObsoleteEncryptedDatasetFolder(folder))
+      throw new LayeredImageError(`${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`, 410);
     stagingDirectory = await fsp.mkdtemp(path.join(os.tmpdir(), 'aitk-layer-import-'));
     const staged = await streamRequestToStagingFile(request, stagingDirectory, {
       maxBytes: MAX_LAYERED_UPLOAD_BYTES,

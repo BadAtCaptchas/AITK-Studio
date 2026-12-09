@@ -1,5 +1,6 @@
 // Stateful plain-text terminal rendering for incremental job-log chunks.
 const MAX_LINES = 5000;
+const MAX_COL = 8192;
 const MAX_PENDING = 4096;
 
 export class TerminalEmulator {
@@ -66,26 +67,35 @@ export class TerminalEmulator {
   }
 
   private putText(value: string): void {
-    let line = this.lines[this.row];
-    if (line.length < this.col) line = line.padEnd(this.col);
+    this.ensureRow();
+    const startCol = Math.max(0, Math.min(MAX_COL, this.col));
+    const available = Math.max(0, MAX_COL - startCol);
+    const clipped = value.length > available ? value.slice(0, available) : value;
+    let line = this.lines[this.row] ?? '';
+    if (line.length < startCol) line = line.padEnd(startCol);
     this.lines[this.row] =
-      line.slice(0, this.col) + value + line.slice(this.col + value.length);
-    this.col += value.length;
+      line.slice(0, startCol) + clipped + line.slice(startCol + clipped.length);
+    this.col = Math.min(MAX_COL, startCol + clipped.length);
   }
 
   private newline(): void {
     this.row += 1;
     this.col = 0;
     this.ensureRow();
+  }
+
+  private ensureRow(): void {
+    if (this.row - this.lines.length >= MAX_LINES) {
+      this.lines = Array.from({ length: MAX_LINES }, () => '');
+      this.row = MAX_LINES - 1;
+      return;
+    }
+    while (this.lines.length <= this.row) this.lines.push('');
     const excess = this.lines.length - MAX_LINES;
     if (excess > 0) {
       this.lines.splice(0, excess);
       this.row = Math.max(0, this.row - excess);
     }
-  }
-
-  private ensureRow(): void {
-    while (this.lines.length <= this.row) this.lines.push('');
   }
 
   private consumeEscape(text: string, index: number): number {
@@ -141,20 +151,20 @@ export class TerminalEmulator {
       case 'B':
       case 'e':
       case 'E':
-        this.row += arg(0, 1);
+        this.row += Math.max(0, Math.min(MAX_LINES, arg(0, 1)));
         this.ensureRow();
         if (final === 'E') this.col = 0;
         break;
       case 'C':
       case 'a':
-        this.col += arg(0, 1);
+        this.col = Math.max(0, Math.min(MAX_COL, this.col + Math.max(0, arg(0, 1))));
         break;
       case 'D':
-        this.col = Math.max(0, this.col - arg(0, 1));
+        this.col = Math.max(0, this.col - Math.max(0, arg(0, 1)));
         break;
       case 'G':
       case '`':
-        this.col = Math.max(0, arg(0, 1) - 1);
+        this.col = Math.max(0, Math.min(MAX_COL, arg(0, 1) - 1));
         break;
       case 'K': {
         const mode = arg(0, 0);

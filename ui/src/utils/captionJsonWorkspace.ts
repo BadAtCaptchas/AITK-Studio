@@ -1,3 +1,9 @@
+import {
+  IDEOGRAM_MEDIUM_OPTIONS,
+  normalizeIdeogramCaption,
+  type ImageSize,
+} from './ideogramCaption';
+
 export type CaptionJsonObject = Record<string, unknown>;
 
 export type CaptionJsonIssueCode =
@@ -9,7 +15,16 @@ export type CaptionJsonIssueCode =
   | 'missing-background'
   | 'missing-elements'
   | 'invalid-element'
-  | 'missing-element-bbox';
+  | 'missing-element-bbox'
+  | 'invalid-element-bbox'
+  | 'invalid-element-type'
+  | 'style-branch-conflict'
+  | 'non-canonical-medium'
+  | 'invalid-color-palette'
+  | 'key-order-mismatch'
+  | 'unknown-key'
+  | 'unicode-escape-sequence'
+  | 'quality-lint';
 
 export type CaptionJsonIssue = {
   code: CaptionJsonIssueCode;
@@ -364,6 +379,24 @@ export function formatCaptionJsonDraft(source: string, indentation = 2): Caption
   };
 }
 
+export function normalizeCaptionJsonDraft(
+  source: string,
+  imageSize?: ImageSize,
+  indentation = 2,
+): CaptionJsonFormatResult {
+  const validation = validateCaptionJsonDraft(source);
+  if (validation.validity === 'invalid') {
+    return { ok: false, value: source, error: validation.errors[0] };
+  }
+  const safeIndentation = Number.isFinite(indentation) ? Math.min(8, Math.max(0, Math.floor(indentation))) : 2;
+  const normalized = normalizeIdeogramCaption(validation.data, imageSize) as CaptionJsonObject;
+  return {
+    ok: true,
+    value: JSON.stringify(normalized, null, safeIndentation),
+    data: normalized,
+  };
+}
+
 export function getCaptionJsonElementLineRanges(source: string): readonly CaptionJsonSourceRange[] {
   return getCaptionJsonElementRangesByIndex(source).flatMap(range => (range ? [range] : []));
 }
@@ -376,6 +409,101 @@ function getCaptionJsonElementRangesByIndex(source: string): readonly (CaptionJs
   return arrayNode.items.map(node => (node.kind === 'object' ? sourceRangeForNode(source, node) : null));
 }
 
+const TOP_LEVEL_KNOWN_KEYS = new Set([
+  'high_level_description',
+  'style_description',
+  'compositional_deconstruction',
+]);
+const TOP_LEVEL_ORDER = ['high_level_description', 'style_description', 'compositional_deconstruction'] as const;
+const STYLE_KNOWN_KEYS = new Set(['aesthetics', 'lighting', 'photo', 'art_style', 'medium', 'color_palette']);
+const STYLE_PHOTO_ORDER = ['aesthetics', 'lighting', 'photo', 'medium', 'color_palette'] as const;
+const STYLE_ART_ORDER = ['aesthetics', 'lighting', 'medium', 'art_style', 'color_palette'] as const;
+const COMPOSITION_KNOWN_KEYS = new Set(['background', 'elements']);
+const COMPOSITION_ORDER = ['background', 'elements'] as const;
+const ELEMENT_KNOWN_KEYS = new Set(['type', 'bbox', 'text', 'desc', 'color_palette']);
+const ELEMENT_OBJ_ORDER = ['type', 'bbox', 'desc', 'color_palette'] as const;
+const ELEMENT_TEXT_ORDER = ['type', 'bbox', 'text', 'desc', 'color_palette'] as const;
+const STRICT_HEX6_RE = /^#[0-9A-F]{6}$/;
+const NON_ASCII_UNICODE_ESCAPE_RE =
+  /\\u(?:00[89a-fA-F][0-9a-fA-F]|0[1-9a-fA-F][0-9a-fA-F]{2}|[1-9a-fA-F][0-9a-fA-F]{3})/g;
+const HEDGE_WORDS_RE = /\b(appears to|possibly|probably|might be|seems to|looks like)\b/i;
+
+function checkKeyOrder(
+  obj: CaptionJsonObject,
+  expectedOrder: readonly string[],
+  path: string,
+  warnings: CaptionJsonIssue[],
+  location: Partial<CaptionJsonIssue> = {},
+) {
+  const presentExpected = Object.keys(obj).filter(key => expectedOrder.includes(key));
+  const filteredExpected = expectedOrder.filter(key => hasOwn(obj, key));
+  if (
+    presentExpected.length !== filteredExpected.length ||
+    presentExpected.some((key, idx) => key !== filteredExpected[idx])
+  ) {
+    warnings.push({
+      code: 'key-order-mismatch',
+      message: `${path}: key order is [${presentExpected.join(', ')}], expected [${filteredExpected.join(', ')}].`,
+      path,
+      ...location,
+    });
+  }
+}
+
+function checkUnknownKeys(
+  obj: CaptionJsonObject,
+  knownKeys: ReadonlySet<string>,
+  path: string,
+  warnings: CaptionJsonIssue[],
+  location: Partial<CaptionJsonIssue> = {},
+) {
+  const unknown = Object.keys(obj).filter(key => !knownKeys.has(key));
+  if (unknown.length > 0) {
+    warnings.push({
+      code: 'unknown-key',
+      message: `${path || 'root'}: unknown keys [${unknown.join(', ')}] are not in the Ideogram 4 schema.`,
+      path,
+      ...location,
+    });
+  }
+}
+
+function checkColorPalette(
+  palette: unknown,
+  path: string,
+  maxColors: number,
+  warnings: CaptionJsonIssue[],
+  location: Partial<CaptionJsonIssue> = {},
+) {
+  if (!Array.isArray(palette)) {
+    warnings.push({
+      code: 'invalid-color-palette',
+      message: `${path}: color_palette must be an array of uppercase #RRGGBB hex strings.`,
+      path,
+      ...location,
+    });
+    return;
+  }
+  if (palette.length > maxColors) {
+    warnings.push({
+      code: 'invalid-color-palette',
+      message: `${path}: too many colors (${palette.length}), expected at most ${maxColors}.`,
+      path,
+      ...location,
+    });
+  }
+  palette.forEach((color, idx) => {
+    if (typeof color !== 'string' || !STRICT_HEX6_RE.test(color)) {
+      warnings.push({
+        code: 'invalid-color-palette',
+        message: `${path}[${idx}]: '${String(color)}' is not an uppercase #RRGGBB hex color.`,
+        path: `${path}[${idx}]`,
+        ...location,
+      });
+    }
+  });
+}
+
 export function collectCaptionJsonSchemaWarnings(
   data: CaptionJsonObject,
   source = JSON.stringify(data, null, 2),
@@ -385,26 +513,121 @@ export function collectCaptionJsonSchemaWarnings(
   const { elements, path: elementsPath } = getElements(data);
   const ranges = getCaptionJsonElementRangesByIndex(source);
 
+  const unicodeMatches = source.match(NON_ASCII_UNICODE_ESCAPE_RE);
+  if (unicodeMatches && unicodeMatches.length > 0) {
+    let hasLiteralNonAscii = false;
+    for (let i = 0; i < source.length; i += 1) {
+      if (source.charCodeAt(i) > 0x7f) {
+        hasLiteralNonAscii = true;
+        break;
+      }
+    }
+    if (!hasLiteralNonAscii) {
+      warnings.push({
+        code: 'unicode-escape-sequence',
+        message: `Raw JSON contains ${unicodeMatches.length} non-ASCII \\uXXXX escape(s); re-save as UTF-8 literal characters.`,
+        path: '',
+      });
+    }
+  }
+
+  const isCanonicalShape =
+    hasOwn(data, 'high_level_description') ||
+    hasOwn(data, 'style_description') ||
+    hasOwn(data, 'compositional_deconstruction');
+  if (isCanonicalShape) {
+    checkUnknownKeys(data, TOP_LEVEL_KNOWN_KEYS, '', warnings);
+    checkKeyOrder(data, TOP_LEVEL_ORDER, 'root', warnings);
+  }
+
   if (!nonEmptyString(data.high_level_description)) {
     warnings.push({
       code: 'missing-high-level-description',
       message: 'Add a high-level description for this image.',
       path: 'high_level_description',
     });
+  } else {
+    const hldWords = data.high_level_description.trim().split(/\s+/).filter(Boolean).length;
+    if (hldWords > 65) {
+      warnings.push({
+        code: 'quality-lint',
+        message: `high_level_description is ${hldWords} words (Ideogram 4 target is ~50 words).`,
+        path: 'high_level_description',
+      });
+    }
+    if (HEDGE_WORDS_RE.test(data.high_level_description)) {
+      warnings.push({
+        code: 'quality-lint',
+        message: 'Avoid uncertain hedge phrases ("appears to", "possibly", "looks like") in high_level_description.',
+        path: 'high_level_description',
+      });
+    }
   }
+
   if (!isRecord(data.style_description)) {
     warnings.push({
       code: 'missing-style-description',
       message: 'Add a style description object.',
       path: 'style_description',
     });
+  } else {
+    const sd = data.style_description;
+    checkUnknownKeys(sd, STYLE_KNOWN_KEYS, 'style_description', warnings);
+    const hasPhoto = hasOwn(sd, 'photo');
+    const hasArtStyle = hasOwn(sd, 'art_style');
+    if (hasPhoto && hasArtStyle) {
+      warnings.push({
+        code: 'style-branch-conflict',
+        message: "style_description contains both 'photo' and 'art_style'; expected exactly one.",
+        path: 'style_description',
+      });
+    } else if (!hasPhoto && !hasArtStyle) {
+      warnings.push({
+        code: 'style-branch-conflict',
+        message: "style_description needs either 'photo' (for photographs) or 'art_style' (for non-photographs).",
+        path: 'style_description',
+      });
+    } else {
+      checkKeyOrder(sd, hasPhoto ? STYLE_PHOTO_ORDER : STYLE_ART_ORDER, 'style_description', warnings);
+    }
+
+    if (hasOwn(sd, 'medium')) {
+      const medium = sd.medium;
+      if (typeof medium !== 'string' || !(IDEOGRAM_MEDIUM_OPTIONS as readonly string[]).includes(medium)) {
+        warnings.push({
+          code: 'non-canonical-medium',
+          message: `style_description.medium should be one of: ${IDEOGRAM_MEDIUM_OPTIONS.join(', ')}.`,
+          path: 'style_description.medium',
+        });
+      } else if (medium === 'photograph' && hasArtStyle && !hasPhoto) {
+        warnings.push({
+          code: 'style-branch-conflict',
+          message: "style_description.medium is 'photograph' so 'photo' should be used instead of 'art_style'.",
+          path: 'style_description.medium',
+        });
+      } else if (medium !== 'photograph' && hasPhoto && !hasArtStyle) {
+        warnings.push({
+          code: 'style-branch-conflict',
+          message: `style_description.medium is '${medium}' so 'art_style' should be used instead of 'photo'.`,
+          path: 'style_description.medium',
+        });
+      }
+    }
+
+    if (hasOwn(sd, 'color_palette')) {
+      checkColorPalette(sd.color_palette, 'style_description.color_palette', 16, warnings);
+    }
   }
+
   if (!composition) {
     warnings.push({
       code: 'missing-compositional-deconstruction',
       message: 'Add a compositional_deconstruction object.',
       path: 'compositional_deconstruction',
     });
+  } else {
+    checkUnknownKeys(composition, COMPOSITION_KNOWN_KEYS, 'compositional_deconstruction', warnings);
+    checkKeyOrder(composition, COMPOSITION_ORDER, 'compositional_deconstruction', warnings);
   }
   if (!composition || !hasOwn(composition, 'background')) {
     warnings.push({
@@ -441,6 +664,37 @@ export function collectCaptionJsonSchemaWarnings(
       });
       return;
     }
+
+    if (elementsPath === CANONICAL_ELEMENTS_PATH) {
+      checkUnknownKeys(value, ELEMENT_KNOWN_KEYS, path, warnings, location);
+    }
+
+    const elemType = value.type;
+    if (elemType !== 'obj' && elemType !== 'text') {
+      warnings.push({
+        code: 'invalid-element-type',
+        message: `${elementLabel(value, index)}: type must be 'obj' or 'text'.`,
+        path: `${path}.type`,
+        ...location,
+      });
+    } else {
+      if (elemType === 'obj' && hasOwn(value, 'text')) {
+        warnings.push({
+          code: 'unknown-key',
+          message: `${elementLabel(value, index)}: 'text' is only allowed on type 'text' elements.`,
+          path: `${path}.text`,
+          ...location,
+        });
+      }
+      checkKeyOrder(
+        value,
+        elemType === 'text' ? ELEMENT_TEXT_ORDER : ELEMENT_OBJ_ORDER,
+        path,
+        warnings,
+        location,
+      );
+    }
+
     if (!hasValidBbox(value.bbox)) {
       warnings.push({
         code: 'missing-element-bbox',
@@ -448,6 +702,35 @@ export function collectCaptionJsonSchemaWarnings(
         path: `${path}.bbox`,
         ...location,
       });
+    } else {
+      const bbox = value.bbox as number[];
+      const [ymin, xmin, ymax, xmax] = bbox;
+      if (!bbox.every(v => Number.isInteger(v))) {
+        warnings.push({
+          code: 'invalid-element-bbox',
+          message: `${elementLabel(value, index)} bbox values must be integers in [0, 1000].`,
+          path: `${path}.bbox`,
+          ...location,
+        });
+      } else if (!bbox.every(v => v >= 0 && v <= 1000)) {
+        warnings.push({
+          code: 'invalid-element-bbox',
+          message: `${elementLabel(value, index)} bbox values must be within [0, 1000].`,
+          path: `${path}.bbox`,
+          ...location,
+        });
+      } else if (ymin > ymax || xmin > xmax) {
+        warnings.push({
+          code: 'invalid-element-bbox',
+          message: `${elementLabel(value, index)} bbox coordinates must satisfy ymin <= ymax and xmin <= xmax.`,
+          path: `${path}.bbox`,
+          ...location,
+        });
+      }
+    }
+
+    if (hasOwn(value, 'color_palette')) {
+      checkColorPalette(value.color_palette, `${path}.color_palette`, 5, warnings, location);
     }
   });
 

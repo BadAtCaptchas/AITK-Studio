@@ -180,3 +180,27 @@ test('lease recovery distinguishes live owners, exited owners, PID reuse, and qu
     }
   }
 });
+
+test('foreign-host leases stay protected while fresh and recover once heartbeat exceeds stale TTL', async () => {
+  const fixture = leaseFixture();
+  const freshForeign = {
+    token: 'foreign-fresh',
+    host: `${os.hostname()}-previous-container`,
+    pid: 42,
+    birth: 1000,
+    heartbeat: Date.now() - 10_000,
+  };
+  fixture.records.set('lease:foreign', { version: 1, value: freshForeign });
+  await assert.rejects(fixture.acquireProcessLease('foreign'), fixture.LeaseBusyError);
+
+  fixture.records.set('lease:foreign', {
+    version: 2,
+    value: { ...freshForeign, heartbeat: Date.now() - fixture.FOREIGN_HOST_LEASE_STALE_MS - 1_000 },
+  });
+  const recovered = await fixture.acquireProcessLease('foreign');
+  await recovered.assertOwned();
+  assert.notEqual(recovered.token, freshForeign.token);
+  await recovered.release();
+  assert.equal(fixture.records.size, 0);
+});
+

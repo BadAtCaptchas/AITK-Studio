@@ -99,7 +99,7 @@ test('inspection resolver rejects traversal, sibling roots and symlink escapes',
   const serving = load('../src/server/fileServing.ts', {
     fs, 'fs/promises': fsp, path,
     './pathContainment': containment,
-    './encryptedDatasets': { findEncryptedDatasetRoot: () => encrypted ? datasets : null },
+    './plainDatasets': { findObsoleteEncryptedDatasetRoot: () => encrypted ? datasets : null },
     './settings': { flushCache() {}, getDatasetsRoot: async () => datasets, getTrainingFolder: async () => root },
     '../utils/authSession': { isRequestAuthenticated: () => true },
     '../utils/remoteDatasetRefs': {},
@@ -107,9 +107,15 @@ test('inspection resolver rejects traversal, sibling roots and symlink escapes',
   assert.equal((await serving.resolveDownloadFileRequest(file, new Headers())).status, 200);
   for (const target of [escaped, path.join(root, '..', 'output-other', 'private.safetensors')])
     assert.equal((await serving.resolveDownloadFileRequest(target, new Headers())).status, 403);
-  const link = path.join(root, 'escape');
-  await fsp.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.equal((await serving.resolveDownloadFileRequest(path.join(link, 'private.safetensors'), new Headers())).status, 403);
   encrypted = true;
-  assert.equal((await serving.resolveDownloadFileRequest(file, new Headers())).status, 403);
+  assert.equal((await serving.resolveDownloadFileRequest(file, new Headers())).status, 410);
+  encrypted = false;
+  const link = path.join(root, 'escape');
+  try {
+    await fsp.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES'].includes(error.code)) return;
+    throw error;
+  }
+  assert.equal((await serving.resolveDownloadFileRequest(path.join(link, 'private.safetensors'), new Headers())).status, 403);
 });

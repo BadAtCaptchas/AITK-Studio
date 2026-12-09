@@ -2,7 +2,7 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import type { Stats } from 'fs';
-import { findEncryptedDatasetRoot } from './encryptedDatasets';
+import { findObsoleteEncryptedDatasetRoot } from './plainDatasets';
 import { isPathWithinRoot } from './pathContainment';
 
 import { flushCache as flushSettingsCache, getDataRoot, getDatasetsRoot, getTrainingFolder } from './settings';
@@ -33,7 +33,7 @@ export type FileResponseResolution =
       };
     };
 
-const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
+export const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
@@ -42,6 +42,7 @@ const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
   '.jxl': 'image/jxl',
   '.svg': 'image/svg+xml',
   '.bmp': 'image/bmp',
+  '.tiff': 'image/tiff',
   '.safetensors': 'application/octet-stream',
   '.zip': 'application/zip',
   '.mp4': 'video/mp4',
@@ -51,13 +52,16 @@ const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
   '.wmv': 'video/x-ms-wmv',
   '.m4v': 'video/x-m4v',
   '.flv': 'video/x-flv',
+  '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.flac': 'audio/flac',
   '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
 };
 
-const MEDIA_CONTENT_TYPES: Record<string, string> = {
+export const MEDIA_CONTENT_TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
@@ -65,6 +69,7 @@ const MEDIA_CONTENT_TYPES: Record<string, string> = {
   '.webp': 'image/webp',
   '.jxl': 'image/jxl',
   '.bmp': 'image/bmp',
+  '.tiff': 'image/tiff',
   '.mp4': 'video/mp4',
   '.avi': 'video/x-msvideo',
   '.mov': 'video/quicktime',
@@ -72,11 +77,21 @@ const MEDIA_CONTENT_TYPES: Record<string, string> = {
   '.wmv': 'video/x-ms-wmv',
   '.m4v': 'video/x-m4v',
   '.flv': 'video/x-flv',
+  '.webm': 'video/webm',
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.flac': 'audio/flac',
   '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
 };
+
+export const SAFE_INLINE_MEDIA_MIME_TYPES = new Set<string>(Object.values(MEDIA_CONTENT_TYPES));
+export const SAFE_ATTACHMENT_FILE_MIME_TYPES = new Set<string>([
+  ...Object.values(MEDIA_CONTENT_TYPES),
+  'application/octet-stream',
+  'application/zip',
+]);
 
 let storageSettingsCacheExpiresAt = 0;
 
@@ -224,7 +239,9 @@ export async function resolveDownloadFileRequest(
   }
 
   const canonicalDatasetRoot = await resolveExistingDir(datasetRoot);
-  if (canonicalDatasetRoot && findEncryptedDatasetRoot(canonicalPath, canonicalDatasetRoot)) return response(403, 'Encrypted dataset files require the encrypted dataset API');
+  if (canonicalDatasetRoot && findObsoleteEncryptedDatasetRoot(canonicalPath, canonicalDatasetRoot)) {
+    return response(410, 'Encrypted datasets have been removed');
+  }
   const stat = await fsp.stat(canonicalPath).catch(() => null);
   if (!stat || !stat.isFile()) return response(400, 'Not a file');
 
@@ -274,8 +291,8 @@ export async function resolveLocalMediaRequest(
   const isTrainingSample = trainingRelativePath !== null && trainingRelativePath.split(path.sep).includes('samples');
   if (!isGeneralMedia && !isTrainingSample) return response(403, 'Access denied');
 
-  if (canonicalDatasetRoot && findEncryptedDatasetRoot(canonicalPath, canonicalDatasetRoot)) {
-    return response(403, 'Encrypted dataset objects are not served through this route');
+  if (canonicalDatasetRoot && findObsoleteEncryptedDatasetRoot(canonicalPath, canonicalDatasetRoot)) {
+    return response(410, 'Encrypted datasets have been removed');
   }
 
   const stat = await fsp.stat(canonicalPath).catch(() => null);

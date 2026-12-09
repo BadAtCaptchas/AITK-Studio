@@ -1,6 +1,7 @@
 'use client';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { apiClient } from '@/utils/api';
+import useCommittedRef from './useCommittedRef';
 import useScopedState from './useScopedState';
 import type { DatasetSummary } from '@/types';
 type DatasetListError = {
@@ -19,12 +20,16 @@ export default function useDatasetList(options: UseDatasetListOptions = {}) {
   const [datasets, setDatasets] = useScopedState<DatasetSummary[]>(scope, []);
   const [errors, setErrors] = useScopedState<DatasetListError[]>(scope, []);
   const [status, setStatus] = useScopedState<'idle' | 'loading' | 'success' | 'error'>(scope, 'loading');
+  const requestSeqRef = useRef(0);
+  const activeScopeRef = useCommittedRef(scope);
   const loadDatasets = (
     refreshOptions: {
       background?: boolean;
       signal?: AbortSignal;
     } = {},
   ) => {
+    const requestSeq = ++requestSeqRef.current;
+    const requestScope = scope;
     const params = new URLSearchParams();
     if (includeRemote) params.set('include_remote', '1');
     if (workerID !== 'local') params.set('worker_id', workerID);
@@ -33,10 +38,16 @@ export default function useDatasetList(options: UseDatasetListOptions = {}) {
       .get(`/api/datasets/list${query ? `?${query}` : ''}`, { signal: refreshOptions.signal })
       .then(res => res.data)
       .then(data => {
-        if (refreshOptions.signal?.aborted) return;
+        if (
+          refreshOptions.signal?.aborted ||
+          requestSeq !== requestSeqRef.current ||
+          requestScope !== activeScopeRef.current
+        ) {
+          return;
+        }
         const rawDatasets = Array.isArray(data) ? data : Array.isArray(data?.datasets) ? data.datasets : [];
         const normalized: DatasetSummary[] = rawDatasets.map((item: DatasetSummary | string) =>
-          typeof item === 'string' ? { name: item, encrypted: false } : item,
+          typeof item === 'string' ? { name: item } : item,
         );
         normalized.sort((a, b) => {
           if ((a.source || 'local') !== (b.source || 'local')) {
@@ -50,7 +61,13 @@ export default function useDatasetList(options: UseDatasetListOptions = {}) {
         setStatus('success');
       })
       .catch(error => {
-        if (refreshOptions.signal?.aborted) return;
+        if (
+          refreshOptions.signal?.aborted ||
+          requestSeq !== requestSeqRef.current ||
+          requestScope !== activeScopeRef.current
+        ) {
+          return;
+        }
         console.error('Error fetching datasets:', error);
         setErrors([]);
         if (!refreshOptions.background) setStatus('error');

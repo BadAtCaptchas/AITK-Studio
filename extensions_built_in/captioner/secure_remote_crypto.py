@@ -1,7 +1,7 @@
 import base64
 import json
 import os
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -64,6 +64,8 @@ def decrypt_secure_caption_json(
     token: str,
     direction: str,
     envelope: Dict[str, Any],
+    expected_job_id: Optional[str] = None,
+    expected_item_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     if envelope.get("version") != VERSION:
         raise ValueError("Unsupported secure caption envelope")
@@ -71,6 +73,10 @@ def decrypt_secure_caption_json(
     item_id = envelope.get("itemId")
     if not job_id or not item_id:
         raise ValueError("Secure caption envelope is missing context")
+    if expected_job_id is not None and job_id != expected_job_id:
+        raise ValueError("Secure caption envelope jobId mismatch")
+    if expected_item_id is not None and item_id != expected_item_id:
+        raise ValueError("Secure caption envelope itemId mismatch")
     salt = _b64decode(envelope["salt"])
     nonce = _b64decode(envelope["nonce"])
     ciphertext = _b64decode(envelope["data"])

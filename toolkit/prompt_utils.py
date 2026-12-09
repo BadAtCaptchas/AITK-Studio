@@ -1,4 +1,5 @@
 import os
+import tempfile
 from typing import Optional, TYPE_CHECKING, List, Union, Tuple
 
 import torch
@@ -137,8 +138,20 @@ class PromptEmbeds:
                     state_dict[f"attention_mask_{i}"] = attn.cpu()
             else:
                 state_dict["attention_mask"] = pe.attention_mask.cpu()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        save_file(state_dict, path)
+        parent_dir = os.path.dirname(path) or "."
+        os.makedirs(parent_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".embed-tmp-", suffix=".safetensors", dir=parent_dir)
+        os.close(fd)
+        try:
+            save_file(state_dict, tmp_path)
+            os.replace(tmp_path, path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
     
     @classmethod
     def load(cls, path: str) -> 'PromptEmbeds':
@@ -148,8 +161,8 @@ class PromptEmbeds:
         :return: An instance of PromptEmbeds.
         """
         # first check if it is advanced prompt embed file
-        f = safe_open(path, framework='pt')
-        metadata = f.metadata()
+        with safe_open(path, framework='pt') as f:
+            metadata = f.metadata()
         if metadata is not None and metadata.get("class_name", "") == "AdvancedPromptEmbeds":
             return AdvancedPromptEmbeds.load(path=path)
         if metadata is not None and metadata.get("class_name", "") == "AnimaPromptEmbeds":
@@ -162,7 +175,14 @@ class PromptEmbeds:
         pooled_embeds = None
         attention_mask = []
         is_list = False
-        for key in sorted(state_dict.keys()):
+
+        def _embed_sort_key(k: str):
+            parts = k.rsplit("_", 1)
+            if len(parts) == 2 and parts[1].isdigit():
+                return (parts[0], 0, int(parts[1]))
+            return (k, 1, 0)
+
+        for key in sorted(state_dict.keys(), key=_embed_sort_key):
             if key.startswith("text_embed_"):
                 is_list = True
                 text_embeds.append(state_dict[key])

@@ -1,19 +1,15 @@
-import type { EncryptedDatasetItem } from '@/types';
 import type { ReactNode } from 'react';
-export type DatasetStudioItem =
-  | {
-      kind: 'plain';
-      path: string;
-      mediaUrl?: string | null;
-      addedAt?: string | null;
-      captionedAt?: string | null;
-      sizeBytes?: number | null;
-      layerCount?: number | null;
-    }
-  | {
-      kind: 'encrypted';
-      item: EncryptedDatasetItem;
-    };
+
+export type DatasetStudioItem = {
+  kind: 'plain';
+  path: string;
+  mediaUrl?: string | null;
+  addedAt?: string | null;
+  captionedAt?: string | null;
+  sizeBytes?: number | null;
+  layerCount?: number | null;
+};
+
 export type ToolMode = 'box' | 'text' | 'select' | 'move' | 'pan';
 export type CaptionTab = 'caption' | 'json';
 export type ImageSize = {
@@ -78,8 +74,6 @@ export type DatasetImageStudioProps = {
   items: DatasetStudioItem[];
   isAutoCaptioning: boolean;
   liveCaptionRefresh?: boolean;
-  encryptedKey?: CryptoKey | null;
-  encryptedRawKeyB64?: string | null;
   rootCaption?: string | null;
   captionAction?: ReactNode;
   watcherAction?: ReactNode;
@@ -90,10 +84,4 @@ export type DatasetImageStudioProps = {
   onConvertDatasetToJson?: () => void;
   onDeleteImages?: (items: DatasetStudioItem[]) => Promise<DeleteImagesResult>;
   onPlainItemCaptioned?: (path: string, captionedAt: string | null) => void;
-  onBulkEncryptedCaptionAction?: (request: BulkCaptionActionRequest) => Promise<BulkCaptionActionResult>;
-  onSaveEncryptedCaption?: (
-    item: EncryptedDatasetItem,
-    captionObjectPath: string,
-    encryptedCaptionJson: string,
-  ) => Promise<void>;
 };

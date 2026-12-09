@@ -18,7 +18,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ job
       const operation = await acceptRemoteStart(jobID, body);
       return Response.json({ startID: operation.id, statusUrl: `/api/jobs/${jobID}/start-progress/${operation.id}`, progress: remoteStartProgress(operation) }, { status: 202 });
     }
-    return Response.json(await idempotentStart(jobID, body.idempotencyKey, () => startJobFromRequest(jobID, body.encryptedDatasetKeys, body.durableEncryptedDatasetKeys)));
+    return Response.json(await idempotentStart(jobID, body.idempotencyKey, () => startJobFromRequest(jobID)));
   } catch (error) {
     if (error instanceof JobStartError) return Response.json(error.payload, { status: error.status });
     const invalid = commandError(error);

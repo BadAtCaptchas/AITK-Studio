@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'crypto';
-import { db } from './db';
-import { withProcessLease } from './processLease';
 import { isRecord } from './commandInput';
+import { db } from './db';
+import { ENCRYPTED_DATASETS_REMOVED_MESSAGE } from './plainDatasets';
+import { withProcessLease } from './processLease';
 
 export type OperationInput =
-  | { kind: 'dataset-decrypt'; root: string; sourceName: string; outputName: string }
-  | { kind: 'remote-start'; jobID: string; durableKeys: boolean; needsEphemeralKeys: boolean; configHash: string }
+  | { kind: 'remote-start'; jobID: string; configHash: string }
   | {
       kind: 'dataset-import' | 'job-import';
       uploadID: string;
@@ -16,7 +16,7 @@ export type OperationInput =
       preferredName: string | null;
       gpuIds: string | null;
     };
-export type OperationState = 'queued' | 'running' | 'retrying' | 'needs-keys' | 'completed' | 'failed' | 'canceled';
+export type OperationState = 'queued' | 'running' | 'retrying' | 'completed' | 'failed' | 'canceled';
 export type Operation = {
   version: 1;
   id: string;
@@ -35,30 +35,48 @@ export type Operation = {
   error: string | null;
 };
 const terminal = new Set<OperationState>(['completed', 'failed', 'canceled']);
-function decode(value: unknown): Operation {
+
+function decode(value: unknown): Operation | null {
   if (
     !isRecord(value) ||
     value.version !== 1 ||
     typeof value.id !== 'string' ||
     !isRecord(value.input) ||
-    !['remote-start', 'dataset-import', 'job-import', 'dataset-decrypt'].includes(String(value.input.kind)) ||
     !isRecord(value.checkpoint) ||
     !isRecord(value.progress) ||
     typeof value.state !== 'string'
-  )
+  ) {
     throw new Error('Invalid persisted operation');
+  }
+  const kind = String(value.input.kind);
+  if (kind === 'dataset-decrypt') {
+    return null;
+  }
+  if (!['remote-start', 'dataset-import', 'job-import'].includes(kind)) {
+    throw new Error('Invalid persisted operation');
+  }
+  if (value.state === 'needs-keys') {
+    return {
+      ...(value as unknown as Operation),
+      state: 'failed',
+      error: ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+    };
+  }
   return value as Operation;
 }
+
 export function operationID(kind: OperationInput['kind'], key: string): string {
   return createHash('sha256')
     .update(JSON.stringify(['aitk-operation-v1', kind, key]))
     .digest('hex');
 }
+
 export async function getOperation(id: string): Promise<Operation | null> {
   if (!/^[a-f0-9]{64}$/.test(id)) return null;
   const row = await db.runtime.get(`operation:${id}`);
   return row ? decode(row.value) : null;
 }
+
 export async function updateOperation(
   id: string,
   patch: Partial<
@@ -80,6 +98,7 @@ export async function updateOperation(
     const row = await db.runtime.get(`operation:${id}`);
     if (!row) throw new Error('Operation no longer exists');
     const current = decode(row.value);
+    if (!current) throw new Error('Operation is obsolete');
     if (terminal.has(current.state)) return current;
     if (patch.cancelRequested && current.checkpoint.commitStarted === true)
       throw Object.assign(
@@ -90,7 +109,7 @@ export async function updateOperation(
       );
     if (current.cancelRequested && (patch.phase || patch.checkpoint))
       throw Object.assign(new Error('Operation canceled'), { code: 'OPERATION_CANCELED' });
-    const next = {
+    const next: Operation = {
       ...current,
       ...patch,
       checkpoint: { ...current.checkpoint, ...patch.checkpoint },
@@ -101,6 +120,7 @@ export async function updateOperation(
   }
   throw new Error('Operation update is busy');
 }
+
 export async function activeOperationForResource(resource: string): Promise<Operation | null> {
   const row = await db.runtime.get(`operation-resource:${resource}`);
   if (!row || typeof row.value !== 'string') return null;
@@ -111,8 +131,7 @@ export async function activeOperationForResource(resource: string): Promise<Oper
 /** The request only accepts work. The supervised worker owns execution and recovery. */
 export async function enqueueOperation(input: OperationInput, key: string = randomUUID()): Promise<Operation> {
   const resource =
-    input.kind === 'remote-start' ? `job:${input.jobID}` : input.kind === 'dataset-decrypt'
-      ? `dataset-decrypt:${input.root}:${input.sourceName}` : `${input.kind}:${input.root}:${input.uploadID}`;
+    input.kind === 'remote-start' ? `job:${input.jobID}` : `${input.kind}:${input.root}:${input.uploadID}`;
   return withProcessLease(`operation-resource:${resource}`, async () => {
     const id = operationID(input.kind, key);
     const prior = await getOperation(id);
@@ -151,7 +170,9 @@ export async function enqueueOperation(input: OperationInput, key: string = rand
     // A different resource has a different lease but can use the same command
     // key. Never link this resource to a record whose creation we did not win.
     if (!prior && !(await db.runtime.compareAndSwap(`operation:${id}`, null, operation)))
-      throw Object.assign(new Error('Idempotency key was claimed concurrently. Retry the original request.'), { status: 409 });
+      throw Object.assign(new Error('Idempotency key was claimed concurrently. Retry the original request.'), {
+        status: 409,
+      });
     const owner = await db.runtime.get(`operation-resource:${resource}`);
     if (!(await db.runtime.compareAndSwap(`operation-resource:${resource}`, owner?.version ?? null, id)))
       throw new Error('Operation resource changed');
@@ -173,7 +194,7 @@ export async function runPendingOperations(
   for (const resource of resources) {
     if (typeof resource.value !== 'string') continue;
     const operation = await getOperation(resource.value);
-    if (operation && !terminal.has(operation.state) && operation.state !== 'needs-keys')
+    if (operation && !terminal.has(operation.state))
       await db.runtime.compareAndSwap(`operation-pending:${operation.id}`, null, operation.id);
   }
   await db.runtime.compareAndSwap(
@@ -207,43 +228,45 @@ export async function runPendingOperations(
       await db.runtime.delete(row.key, row.version);
       return;
     }
-    if (operation.state === 'needs-keys' && !operation.cancelRequested) {
-      await db.runtime.delete(row.key, row.version);
-      return;
-    }
     if (operation.nextAttemptAt > Date.now() && !operation.cancelRequested) return;
     try {
       await withProcessLease(`operation:${operation.id}`, async lease => {
         const current = await getOperation(operation.id);
         if (!current || terminal.has(current.state)) return;
         if (current.cancelRequested) {
-          await updateOperation(current.id, {
+          const canceledOp = await updateOperation(current.id, {
             state: 'canceled',
             error: 'Canceled before the next operation phase',
           });
+          await cleanup?.(canceledOp);
+          await db.runtime.delete(row.key, row.version);
           return;
         }
         await updateOperation(current.id, { state: 'running', attempts: current.attempts + 1, error: null });
         try {
           const result = await execute(current);
           await lease.assertOwned();
-          await updateOperation(current.id, { state: 'completed', phase: 'confirmed', result, error: null });
+          const completedOp = await updateOperation(current.id, {
+            state: 'completed',
+            phase: 'confirmed',
+            result,
+            error: null,
+          });
+          await cleanup?.(completedOp);
+          await db.runtime.delete(row.key, row.version);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Operation failed';
-          const needsKeys = isRecord(error) && error.code === 'OPERATION_KEYS_REQUIRED';
           const canceled = isRecord(error) && error.code === 'OPERATION_CANCELED';
-          const state = canceled
-            ? 'canceled'
-            : needsKeys
-              ? 'needs-keys'
-              : current.attempts < 4
-                ? 'retrying'
-                : 'failed';
-          await updateOperation(current.id, {
+          const state: OperationState = canceled ? 'canceled' : current.attempts < 4 ? 'retrying' : 'failed';
+          const updatedOp = await updateOperation(current.id, {
             state,
-            error: needsKeys ? 'Unlock the datasets again to continue this operation.' : message,
+            error: message,
             nextAttemptAt: Date.now() + Math.min(60_000, 1000 * 2 ** current.attempts),
           });
+          if (terminal.has(state)) {
+            await cleanup?.(updatedOp);
+            await db.runtime.delete(row.key, row.version);
+          }
         }
       });
     } catch (error) {
@@ -270,9 +293,14 @@ export async function runPendingOperations(
       if (visited.has(row.key) || activeKeys.has(row.key)) continue;
       visited.add(row.key);
       activeKeys.add(row.key);
-      const work = runOne(row).catch(error => {
-        console.error('Operation processing failed', error instanceof Error ? error.message : 'Unknown error');
-      }).finally(() => { running.delete(work); activeKeys.delete(row.key); });
+      const work = runOne(row)
+        .catch(error => {
+          console.error('Operation processing failed', error instanceof Error ? error.message : 'Unknown error');
+        })
+        .finally(() => {
+          running.delete(work);
+          activeKeys.delete(row.key);
+        });
       running.add(work);
     }
     if (running.size < 2 && shouldContinue()) {
@@ -280,12 +308,20 @@ export async function runPendingOperations(
       afterPending = rows.length === 32 ? rows.at(-1)!.key : '';
       pending.push(...rows.filter(row => !visited.has(row.key) && !activeKeys.has(row.key)));
       if (pending.length) continue;
-      if (!afterPending && !wrapped) { wrapped = true; continue; }
+      if (!afterPending && !wrapped) {
+        wrapped = true;
+        continue;
+      }
       if (afterPending) continue;
     }
     if (!running.size) break;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([...running, new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, nextSweep - Date.now())); })]);
+    await Promise.race([
+      ...running,
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, Math.max(1, nextSweep - Date.now()));
+      }),
+    ]);
     if (timer) clearTimeout(timer);
     wrapped = false;
   }
@@ -310,7 +346,6 @@ export async function beginOperationCommit(id: string, phase: string): Promise<v
 }
 
 export function publicOperation(operation: Operation) {
-  // Input and phase checkpoints are internal; never expose secret handoff metadata.
   return {
     id: operation.id,
     kind: operation.input.kind,

@@ -138,9 +138,12 @@ class OllamaCaptioner(BaseCaptioner):
         return base64.b64encode(buffer.getvalue()).decode("ascii"), image_size
 
     def _caption_num_predict(self, attempt: int) -> int:
-        requested = self.caption_config.max_new_tokens or 0
-        base_budget = max(2048, int(requested) * 4)
-        return min(4096, base_budget * (2 ** max(0, attempt - 1)))
+        requested = int(self.caption_config.max_new_tokens or 0)
+        if not self.is_ideogram_json_output():
+            base_budget = max(64, requested or 256)
+            return min(4096, base_budget * (2 ** max(0, attempt - 1)))
+        base_budget = max(2048, requested * 4)
+        return min(8192, base_budget * (2 ** max(0, attempt - 1)))
 
     def _extract_caption(self, data: dict) -> str:
         response = data.get("response")
@@ -193,6 +196,7 @@ class OllamaCaptioner(BaseCaptioner):
         model = self.caption_config.model_name_or_path.strip()
         prompt = self.build_caption_prompt(file_path)
         image_base64, image_size = self._image_to_base64(file_path)
+        is_json_output = self.is_ideogram_json_output()
         generate_body = {
             "model": model,
             "prompt": prompt,
@@ -200,6 +204,8 @@ class OllamaCaptioner(BaseCaptioner):
             "stream": False,
             "keep_alive": "10m",
         }
+        if is_json_output:
+            generate_body["format"] = "json"
         if self.caption_config.system_prompt.strip():
             generate_body["system"] = self.caption_config.system_prompt.strip()
 
@@ -213,16 +219,31 @@ class OllamaCaptioner(BaseCaptioner):
             "stream": False,
             "keep_alive": "10m",
         }
+        if is_json_output:
+            chat_body["format"] = "json"
 
+        last_error = None
         for attempt in range(1, 4):
             options = {"num_predict": self._caption_num_predict(attempt)}
             caption = self._generate_caption_once("generate", {**generate_body, "options": options})
             if caption:
-                return self.normalize_caption_output(file_path, caption, image_size=image_size)
+                try:
+                    return self.normalize_caption_output(file_path, caption, image_size=image_size)
+                except ValueError as exc:
+                    last_error = exc
+                    if not is_json_output or attempt >= 3:
+                        raise
             caption = self._generate_caption_once("chat", {**chat_body, "options": options})
             if caption:
-                return self.normalize_caption_output(file_path, caption, image_size=image_size)
+                try:
+                    return self.normalize_caption_output(file_path, caption, image_size=image_size)
+                except ValueError as exc:
+                    last_error = exc
+                    if not is_json_output or attempt >= 3:
+                        raise
             if attempt < 3:
                 time.sleep(2)
 
+        if last_error is not None:
+            raise RuntimeError(f"Ollama returned invalid JSON after retries: {last_error}") from last_error
         raise RuntimeError("Ollama returned an empty caption. Confirm the selected model supports image inputs.")

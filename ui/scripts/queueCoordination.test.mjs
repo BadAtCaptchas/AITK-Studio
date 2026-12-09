@@ -95,8 +95,12 @@ function fixture({ running = true, missingQueue = false, gpuIds = '0', continuat
     '../domain/configContract': { configContractErrors: () => [] }, 'fs/promises': {},
     './pythonPath': { assertPythonRuntimeReady: async () => {} }, './db': { db }, './operations': {},
     './trainingJobBundle': {}, './remoteClient': { isLocalWorker: id => id === 'local' }, './remoteCaptionDispatch': {},
-    './datasetDecryption': { DATASET_MIGRATION_REQUIRED: 'ENCRYPTED_DATASET_MIGRATION_REQUIRED', DATASET_MIGRATION_MESSAGE: 'Decrypt legacy datasets' },
-    './encryptedDatasets': { getEncryptedDatasetsForJobConfig: async () => [] }, './encryptedDatasetSecrets': {}, './secureRemoteCaptionJobs': caption,
+    './plainDatasets': {
+      ENCRYPTED_DATASETS_REMOVED_CODE: 'ENCRYPTED_DATASETS_REMOVED',
+      ENCRYPTED_DATASETS_REMOVED_MESSAGE: 'Encrypted datasets have been removed.',
+      hasObsoleteEncryptedDatasetsInJobConfig: async () => false,
+    },
+    './secureRemoteCaptionJobs': caption,
     './remoteDatasetSync': {}, '../../cron/actions/startJob': {}, './queueCoordination': coordination, './processLease': lease,
   });
   const scheduler = loadSource('../cron/actions/processQueue.ts', {
@@ -107,7 +111,6 @@ function fixture({ running = true, missingQueue = false, gpuIds = '0', continuat
   }).default;
   const prepared = () => ({
     job: structuredClone(job), jobID: job.id, jobConfig: JSON.parse(job.job_config),
-    requiredEncryptedDatasets: [], encryptedKeysForLaunch: [], useDurableEncryptedKeys: false,
   });
   return {
     db, scheduler, launches, continuationChecks, coordination, prepared,
@@ -290,8 +293,8 @@ test('cron does not claim work when the queue stops during Python preflight', as
     '../paths': {}, '../../src/server/tensorboard': {}, '../../src/server/pythonPath': {
       assertPythonRuntimeReady: async () => { preflight.resolve(); await releasePreflight.promise; },
     },
-    '../../src/server/trainingPaths': {}, '../../src/server/hfTokenEnv': {}, '../../src/server/encryptedDatasets': {},
-    '../../src/server/encryptedDatasetSecrets': {}, '../../src/server/secureRemoteCaptionJobs': {},
+    '../../src/server/trainingPaths': {}, '../../src/server/hfTokenEnv': {}, '../../src/server/plainDatasets': {},
+    '../../src/server/secureRemoteCaptionJobs': {},
     '../../src/server/remoteOllamaWorkers': {}, '../../src/server/networkPolicy': {},
     '../../src/server/telemetry': {}, '../../src/utils/telemetry': {},
     '../../src/utils/trainingPhases': loadSource('../src/utils/trainingPhases.ts', {}),
@@ -323,8 +326,8 @@ test('cron does not claim the former queue head after reordering during Python p
     '../paths': {}, '../../src/server/tensorboard': {}, '../../src/server/pythonPath': {
       assertPythonRuntimeReady: async () => { preflight.resolve(); await releasePreflight.promise; },
     },
-    '../../src/server/trainingPaths': {}, '../../src/server/hfTokenEnv': {}, '../../src/server/encryptedDatasets': {},
-    '../../src/server/encryptedDatasetSecrets': {}, '../../src/server/secureRemoteCaptionJobs': {},
+    '../../src/server/trainingPaths': {}, '../../src/server/hfTokenEnv': {}, '../../src/server/plainDatasets': {},
+    '../../src/server/secureRemoteCaptionJobs': {},
     '../../src/server/remoteOllamaWorkers': {}, '../../src/server/networkPolicy': {},
     '../../src/server/telemetry': {}, '../../src/utils/telemetry': {},
     '../../src/utils/trainingPhases': loadSource('../src/utils/trainingPhases.ts', {}),

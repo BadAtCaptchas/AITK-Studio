@@ -1,40 +1,30 @@
-import { DATASET_MIGRATION_REQUIRED, DATASET_MIGRATION_MESSAGE } from './datasetDecryption';
-import { configContractErrors } from '../domain/configContract';
-import { continuationProcesses, validateContinuationSources } from './loraContinuation';
 import fsp from 'fs/promises';
-import { assertPythonRuntimeReady } from './pythonPath';
+import { startJobNow } from '../../cron/actions/startJob';
+import { configContractErrors } from '../domain/configContract';
+import type { Job, RemoteStartProgress } from '../types';
 import { db } from './db';
+import { continuationProcesses, validateContinuationSources } from './loraContinuation';
 import { beginOperationCommit, checkpointOperation, getOperation } from './operations';
-import { createRemoteTrainingJobBundle } from './trainingJobBundle';
+import {
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  hasObsoleteEncryptedDatasetsInJobConfig,
+} from './plainDatasets';
+import { LeaseBusyError } from './processLease';
+import { assertPythonRuntimeReady } from './pythonPath';
+import { withLocalQueueTransition } from './queueCoordination';
+import { dispatchRemoteCaptionJob, isRemoteCaptionDispatchError } from './remoteCaptionDispatch';
 import {
   getRemoteWorker,
   isLocalWorker,
   remoteJson,
   syncRemoteJob,
   uploadBundleToWorker,
-  withoutRemoteRedirects,
 } from './remoteClient';
-import { dispatchRemoteCaptionJob, isRemoteCaptionDispatchError } from './remoteCaptionDispatch';
-import {
-  getEncryptedDatasetsForJobConfig,
-  getKeyForRequiredDataset,
-  normalizeEncryptedKeyMap,
-  validateEncryptedDatasetStartKey,
-} from './encryptedDatasets';
-import {
-  getEncryptedKeyCoverage,
-  isDurableEncryptedDatasetKeySecretError,
-  storeDurableEncryptedDatasetKeys,
-} from './encryptedDatasetSecrets';
+import { syncRemoteDatasetsForJobConfig } from './remoteDatasetSync';
 import { isAnyRemoteOllamaCaptionJob } from './secureRemoteCaptionJobs';
-import { syncRemoteDatasetsForJobConfig, type RemoteDatasetSyncMapping } from './remoteDatasetSync';
+import { createRemoteTrainingJobBundle } from './trainingJobBundle';
 
-import { startJobNow } from '../../cron/actions/startJob';
-import { withLocalQueueTransition } from './queueCoordination';
-import { LeaseBusyError } from './processLease';
-import type { EncryptedDatasetStartKey, Job, RemoteStartProgress } from '../types';
-
-type RequiredEncryptedDataset = { path: string; name: string };
 type RemoteStartProgressCallback = (
   progress: Partial<
     Pick<
@@ -56,16 +46,11 @@ export type PreparedJobStart = {
   jobID: string;
   job: Job;
   jobConfig: any;
-  requiredEncryptedDatasets: RequiredEncryptedDataset[];
-  encryptedKeysForLaunch: EncryptedDatasetStartKey[];
-  useDurableEncryptedKeys: boolean;
 };
 
 export type JobStartErrorPayload = {
   error: string;
   code?: string;
-  encryptedDatasets?: RequiredEncryptedDataset[];
-  invalidEncryptedDatasets?: RequiredEncryptedDataset[];
 };
 
 export class JobStartError extends Error {
@@ -88,19 +73,8 @@ export function isValidJobId(jobID: string) {
   return /^[a-zA-Z0-9_-]+$/.test(jobID);
 }
 
-function isSecureRemoteOllamaCaptionJobConfigJson(jobConfigJson: unknown) {
-  if (typeof jobConfigJson !== 'string' || !jobConfigJson.trim()) return false;
-  try {
-    return isAnyRemoteOllamaCaptionJob(JSON.parse(jobConfigJson));
-  } catch {
-    return false;
-  }
-}
-
 export async function prepareJobStart(
   jobID: string,
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[],
-  durableEncryptedDatasetKeys = false,
   options: { allowQueued?: boolean; operationID?: string } = {},
 ): Promise<PreparedJobStart> {
   if (!isValidJobId(jobID)) {
@@ -111,12 +85,21 @@ export async function prepareJobStart(
   if (!job) {
     failStart({ error: 'Job not found' }, 404);
   }
-  if (!(options.operationID && job.attempt_id === options.operationID) && !['stopped', 'error', 'completed', ...(options.allowQueued ? ['queued'] : [])].includes(job.status)) {
+  if (
+    !(options.operationID && job.attempt_id === options.operationID) &&
+    !['stopped', 'error', 'completed', ...(options.allowQueued ? ['queued'] : [])].includes(job.status)
+  ) {
     failStart({ error: 'Job already has an active or queued attempt', code: 'JOB_ACTIVE' }, 409);
   }
   if (isLocalWorker(job.worker_id)) {
-    try { await assertPythonRuntimeReady(); }
-    catch (error) { failStart({ error: error instanceof Error ? error.message : 'Python runtime unavailable', code: 'PYTHON_NOT_READY' }, 409); }
+    try {
+      await assertPythonRuntimeReady();
+    } catch (error) {
+      failStart(
+        { error: error instanceof Error ? error.message : 'Python runtime unavailable', code: 'PYTHON_NOT_READY' },
+        409,
+      );
+    }
   }
   let jobConfig: any;
   try {
@@ -125,36 +108,46 @@ export async function prepareJobStart(
     failStart({ error: 'Invalid job config' }, 400);
   }
 
-  const contractErrors = configContractErrors(jobConfig, { deviceBackend: isLocalWorker(job.worker_id) ? process.platform === 'darwin' ? 'mps' : 'cuda' : undefined });
+  const contractErrors = configContractErrors(jobConfig, {
+    deviceBackend: isLocalWorker(job.worker_id) ? (process.platform === 'darwin' ? 'mps' : 'cuda') : undefined,
+  });
   if (contractErrors.length) failStart({ error: contractErrors[0], code: 'INVALID_CONFIG' }, 400);
+
+  if (await hasObsoleteEncryptedDatasetsInJobConfig(jobConfig)) {
+    failStart({ error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE }, 410);
+  }
   if (continuationProcesses(jobConfig).length) {
     try {
       if (!isLocalWorker(job.worker_id)) {
         const { fetchWorkerHealth } = await import('./remoteClient');
         const health = await fetchWorkerHealth(await getRemoteWorker(job.worker_id));
-        if (health.loraContinuationVersion !== 1) throw new Error('Update the selected worker: LoRA continuation is not supported by its current version.');
+        if (health.loraContinuationVersion !== 1) {
+          throw new Error('Update the selected worker: LoRA continuation is not supported by its current version.');
+        }
       }
       if (!job.remote_job_id) {
         const { getJobTrainingRoot } = await import('./trainingPaths');
         const { jobStorageKey } = await import('../utils/jobIdentity');
         const { default: path } = await import('path');
-        await validateContinuationSources(jobConfig, path.join(await getJobTrainingRoot(job), jobStorageKey(job)), job.worker_id || 'local');
+        await validateContinuationSources(
+          jobConfig,
+          path.join(await getJobTrainingRoot(job), jobStorageKey(job)),
+          job.worker_id || 'local',
+        );
       }
-    } catch (error) { failStart({ error: error instanceof Error ? error.message : 'Continuation preflight failed', code: 'INVALID_CONFIG' }, 400); }
+    } catch (error) {
+      failStart(
+        { error: error instanceof Error ? error.message : 'Continuation preflight failed', code: 'INVALID_CONFIG' },
+        400,
+      );
+    }
   }
   if (isLocalWorker(job.worker_id)) await assertPythonRuntimeReady(jobConfig.config?.process?.[0]?.model?.arch);
-  const requiredEncryptedDatasets = await getEncryptedDatasetsForJobConfig(jobConfig);
-  if (requiredEncryptedDatasets.length) failStart({ error: DATASET_MIGRATION_MESSAGE, code: DATASET_MIGRATION_REQUIRED }, 409);
-  const encryptedKeysForLaunch: EncryptedDatasetStartKey[] = [];
-  const useDurableEncryptedKeys = false;
 
   return {
     jobID,
     job,
     jobConfig,
-    requiredEncryptedDatasets,
-    encryptedKeysForLaunch,
-    useDurableEncryptedKeys,
   };
 }
 
@@ -162,9 +155,21 @@ async function queueLocalJob(prepared: PreparedJobStart, options: { startQueue?:
   const { job, jobID } = prepared;
   return withLocalQueueTransition(job.gpu_ids, async () => {
     const newQueuePosition = (await db.jobs.maxQueuePosition()) + 1000;
-    const queued = await db.jobs.updateIf(jobID, {
-      attempt_id: job.attempt_id ?? null, status: job.status, updated_at: new Date(job.updated_at),
-    }, { queue_position: newQueuePosition, status: 'queued', stop: false, return_to_queue: false, info: options.info || 'Job queued' });
+    const queued = await db.jobs.updateIf(
+      jobID,
+      {
+        attempt_id: job.attempt_id ?? null,
+        status: job.status,
+        updated_at: new Date(job.updated_at),
+      },
+      {
+        queue_position: newQueuePosition,
+        status: 'queued',
+        stop: false,
+        return_to_queue: false,
+        info: options.info || 'Job queued',
+      },
+    );
     if (!queued) failStart({ error: 'Job changed while starting. Refresh and retry.', code: 'JOB_CHANGED' }, 409);
 
     try {
@@ -178,7 +183,11 @@ async function queueLocalJob(prepared: PreparedJobStart, options: { startQueue?:
         await db.queues.update(queue.id, { is_running: true });
       }
     } catch (error) {
-      await db.jobs.updateIf(jobID, { attempt_id: queued.attempt_id ?? null, status: 'queued', updated_at: new Date(queued.updated_at) }, { status: job.status, info: 'Queue preparation failed; retry the start command' });
+      await db.jobs.updateIf(
+        jobID,
+        { attempt_id: queued.attempt_id ?? null, status: 'queued', updated_at: new Date(queued.updated_at) },
+        { status: job.status, info: 'Queue preparation failed; retry the start command' },
+      );
       throw error;
     }
 
@@ -195,17 +204,21 @@ function scaleUploadPercent(loaded: number, total: number, start: number, end: n
 }
 
 export async function assertPreparedJobCanStart(prepared: PreparedJobStart) {
-  if ((await getEncryptedDatasetsForJobConfig(prepared.jobConfig)).length) {
-    failStart({ error: DATASET_MIGRATION_MESSAGE, code: DATASET_MIGRATION_REQUIRED }, 409);
+  if (await hasObsoleteEncryptedDatasetsInJobConfig(prepared.jobConfig)) {
+    failStart({ error: ENCRYPTED_DATASETS_REMOVED_MESSAGE, code: ENCRYPTED_DATASETS_REMOVED_CODE }, 410);
   }
 }
 
 export async function startPreparedJob(
   prepared: PreparedJobStart,
-  options: { startQueue?: boolean; queueInfo?: string; onRemoteStartProgress?: RemoteStartProgressCallback; operationID?: string } = {},
+  options: {
+    startQueue?: boolean;
+    queueInfo?: string;
+    onRemoteStartProgress?: RemoteStartProgressCallback;
+    operationID?: string;
+  } = {},
 ): Promise<Job> {
-  const { job, jobID, jobConfig, requiredEncryptedDatasets, encryptedKeysForLaunch, useDurableEncryptedKeys } =
-    prepared;
+  const { job, jobID, jobConfig } = prepared;
   await assertPreparedJobCanStart(prepared);
 
   if (!isLocalWorker(job.worker_id)) {
@@ -220,13 +233,6 @@ export async function startPreparedJob(
         bytesProcessed: 0,
         bytesTotal: 0,
       });
-      if (
-        requiredEncryptedDatasets.length > 0 &&
-        !worker.base_url.toLowerCase().startsWith('https://') &&
-        process.env.AITK_ALLOW_INSECURE_REMOTE_ENCRYPTED_DATASETS !== '1'
-      ) {
-        failStart({ error: 'Remote encrypted training requires an HTTPS worker URL.' }, 400);
-      }
 
       if (job.job_type === 'caption') {
         return dispatchRemoteCaptionJob({
@@ -234,15 +240,11 @@ export async function startPreparedJob(
           jobConfig,
           operationID: options.operationID,
           worker,
-          encrypted: requiredEncryptedDatasets.length > 0,
-          durableEncryptedDatasetKeys: useDurableEncryptedKeys,
-          encryptedKeysForLaunch,
         });
       }
 
       let remoteJobId = job.remote_job_id;
       let remoteJobConfig = jobConfig;
-      const remoteEncryptedKeysForLaunch = encryptedKeysForLaunch;
       let remoteWarnings: string[] = [];
 
       if (!remoteJobId) {
@@ -261,7 +263,6 @@ export async function startPreparedJob(
         remoteJobConfig = datasetSync.jobConfig;
         remoteWarnings = datasetSync.warnings;
 
-
         onProgress?.({
           status: 'zipping-job',
           message: 'Preparing remote job bundle',
@@ -273,11 +274,24 @@ export async function startPreparedJob(
         });
         const priorOperation = options.operationID ? await getOperation(options.operationID) : null;
         const cachedPath = priorOperation?.checkpoint.bundleZipPath;
-        const cacheExists = typeof cachedPath === 'string' && await fsp.stat(cachedPath).then(stat => stat.isFile()).catch(() => false);
-        const bundle = cacheExists && typeof cachedPath === 'string'
-          ? { zipPath: cachedPath, warnings: [] as string[] }
-          : await createRemoteTrainingJobBundle(jobID, { includeDatasets: false, checkpointMode: 'all', targetWorker: worker, targetJobConfig: remoteJobConfig });
-        if (options.operationID) await checkpointOperation(options.operationID, 'bundle-ready', { bundleZipPath: bundle.zipPath });
+        const cacheExists =
+          typeof cachedPath === 'string' &&
+          (await fsp
+            .stat(cachedPath)
+            .then(stat => stat.isFile())
+            .catch(() => false));
+        const bundle =
+          cacheExists && typeof cachedPath === 'string'
+            ? { zipPath: cachedPath, warnings: [] as string[] }
+            : await createRemoteTrainingJobBundle(jobID, {
+                includeDatasets: false,
+                checkpointMode: 'all',
+                targetWorker: worker,
+                targetJobConfig: remoteJobConfig,
+              });
+        if (options.operationID) {
+          await checkpointOperation(options.operationID, 'bundle-ready', { bundleZipPath: bundle.zipPath });
+        }
 
         try {
           const bundleStat = await fsp.stat(bundle.zipPath);
@@ -290,20 +304,28 @@ export async function startPreparedJob(
             bytesTotal: bundleStat.size,
             warnings: remoteWarnings,
           });
-          const imported = await uploadBundleToWorker(worker, bundle.zipPath, job.gpu_ids, progress => {
-            const uploadComplete = progress.total > 0 && progress.loaded >= progress.total;
-            onProgress?.({
-              status: uploadComplete ? 'importing-job' : 'uploading-job',
-              message: uploadComplete ? 'Importing remote job on worker' : 'Uploading remote job bundle',
-              percent: scaleUploadPercent(progress.loaded, progress.total, 75, 88),
-              datasetName: null,
-              bytesProcessed: uploadComplete ? 0 : progress.loaded,
-              bytesTotal: uploadComplete ? 0 : progress.total,
-              warnings: remoteWarnings,
-            });
-          }, options.operationID ? `job-${options.operationID}` : undefined);
+          const imported = await uploadBundleToWorker(
+            worker,
+            bundle.zipPath,
+            job.gpu_ids,
+            progress => {
+              const uploadComplete = progress.total > 0 && progress.loaded >= progress.total;
+              onProgress?.({
+                status: uploadComplete ? 'importing-job' : 'uploading-job',
+                message: uploadComplete ? 'Importing remote job on worker' : 'Uploading remote job bundle',
+                percent: scaleUploadPercent(progress.loaded, progress.total, 75, 88),
+                datasetName: null,
+                bytesProcessed: uploadComplete ? 0 : progress.loaded,
+                bytesTotal: uploadComplete ? 0 : progress.total,
+                warnings: remoteWarnings,
+              });
+            },
+            options.operationID ? `job-${options.operationID}` : undefined,
+          );
           remoteJobId = imported.job.id;
-          if (options.operationID) await checkpointOperation(options.operationID, 'remote-job-identified', { remoteJobID: remoteJobId });
+          if (options.operationID) {
+            await checkpointOperation(options.operationID, 'remote-job-identified', { remoteJobID: remoteJobId });
+          }
           const localJobConfig = {
             ...jobConfig,
             config: {
@@ -311,14 +333,18 @@ export async function startPreparedJob(
               name: imported.job.name,
             },
           };
-          await db.jobs.updateIf(jobID, { attempt_id: job.attempt_id ?? null }, {
-            name: imported.job.name,
-            gpu_ids: imported.job.gpu_ids,
-            job_config: JSON.stringify(localJobConfig),
-            remote_job_id: imported.job.id,
-            remote_error: [...remoteWarnings, ...bundle.warnings, ...(imported.warnings || [])].join('\n') || null,
-            remote_sync_at: new Date(),
-          });
+          await db.jobs.updateIf(
+            jobID,
+            { attempt_id: job.attempt_id ?? null },
+            {
+              name: imported.job.name,
+              gpu_ids: imported.job.gpu_ids,
+              job_config: JSON.stringify(localJobConfig),
+              remote_job_id: imported.job.id,
+              remote_error: [...remoteWarnings, ...bundle.warnings, ...(imported.warnings || [])].join('\n') || null,
+              remote_sync_at: new Date(),
+            },
+          );
           remoteWarnings = [...remoteWarnings, ...bundle.warnings, ...(imported.warnings || [])];
           onProgress?.({
             status: 'uploading-job',
@@ -344,7 +370,6 @@ export async function startPreparedJob(
         warnings: remoteWarnings,
         remoteJobID: remoteJobId,
       });
-      const remoteStartHasKeys = requiredEncryptedDatasets.length > 0;
       const remoteStartInit: RequestInit = {
         method: 'POST',
         body: JSON.stringify({
@@ -355,11 +380,7 @@ export async function startPreparedJob(
         await beginOperationCommit(options.operationID, 'starting-remote-job');
         await checkpointOperation(options.operationID, 'start-requested', { remoteJobID: remoteJobId });
       }
-      await remoteJson(
-        worker,
-        `/api/jobs/${encodeURIComponent(remoteJobId)}/start`,
-        remoteStartHasKeys ? withoutRemoteRedirects(remoteStartInit) : remoteStartInit,
-      );
+      await remoteJson(worker, `/api/jobs/${encodeURIComponent(remoteJobId)}/start`, remoteStartInit);
       onProgress?.({
         status: 'starting',
         message: 'Starting remote queue',
@@ -396,7 +417,9 @@ export async function startPreparedJob(
         percent: 100,
         error: message,
       });
-      await db.jobs.updateIf(jobID, { attempt_id: job.attempt_id ?? null }, { remote_error: message, remote_sync_at: new Date() }).catch(() => undefined);
+      await db.jobs
+        .updateIf(jobID, { attempt_id: job.attempt_id ?? null }, { remote_error: message, remote_sync_at: new Date() })
+        .catch(() => undefined);
       failStart({ error: message }, isRemoteCaptionDispatchError(error) ? error.status : 502);
     }
   }
@@ -410,11 +433,7 @@ export async function startPreparedJob(
   return queueLocalJob(prepared, { startQueue: options.startQueue, info: options.queueInfo });
 }
 
-export async function startJobFromRequest(
-  jobID: string,
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[],
-  durableEncryptedDatasetKeys = false,
-) {
-  const prepared = await prepareJobStart(jobID, encryptedDatasetKeys, durableEncryptedDatasetKeys);
+export async function startJobFromRequest(jobID: string) {
+  const prepared = await prepareJobStart(jobID);
   return startPreparedJob(prepared, { startQueue: prepared.job.job_type === 'train' });
 }

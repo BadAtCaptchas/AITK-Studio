@@ -25,10 +25,30 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
 
         if self.is_ui_trainer:
             self.is_stopping = False
-            self._init_ui_reporting()
-            self.update_status("running", "Starting")
+            if self._is_main_process():
+                self._init_ui_reporting()
+                self.update_status("running", "Starting")
             self._stop_watcher_started = False
             # self.start_stop_watcher(interval_sec=2.0)
+
+    def _is_main_process(self) -> bool:
+        accelerator = getattr(self, "accelerator", None)
+        return True if accelerator is None else bool(getattr(accelerator, "is_main_process", True))
+
+    def _num_processes(self) -> int:
+        accelerator = getattr(self, "accelerator", None)
+        return 1 if accelerator is None else int(getattr(accelerator, "num_processes", 1) or 1)
+
+    def _broadcast_ui_decision(self, decision):
+        if self._num_processes() <= 1:
+            return decision
+        import torch.distributed as dist
+
+        if dist.is_available() and dist.is_initialized():
+            payload = [decision if self._is_main_process() else None]
+            dist.broadcast_object_list(payload, src=0)
+            return payload[0]
+        return decision
 
     def start_stop_watcher(self, interval_sec: float = 5.0):
         """
@@ -57,7 +77,10 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
                     print("****************************************************")
                     print("    Stop signal received; terminating process.      ")
                     print("****************************************************")
-                    os.kill(os.getpid(), signal.SIGINT)
+                    if hasattr(signal, "raise_signal"):
+                        signal.raise_signal(signal.SIGINT)
+                    else:
+                        os.kill(os.getpid(), signal.SIGINT)
                 time.sleep(interval_sec)
             except Exception:
                 time.sleep(interval_sec)
@@ -76,12 +99,21 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
     def maybe_stop(self):
         if not self.is_ui_trainer:
             return
-        if self.should_stop():
-            self.update_status("stopped", "Job stopped")
+        if self._is_main_process():
+            stop_requested = self.should_stop()
+            return_to_queue = False if stop_requested else self.should_return_to_queue()
+            decision = (stop_requested, return_to_queue)
+        else:
+            decision = (False, False)
+        stop_requested, return_to_queue = self._broadcast_ui_decision(decision)
+        if stop_requested:
+            if self._is_main_process():
+                self.update_status("stopped", "Job stopped")
             self.is_stopping = True
             raise JobStopRequested("Job stopped")
-        if self.should_return_to_queue():
-            self.update_status("queued", "Job queued")
+        if return_to_queue:
+            if self._is_main_process():
+                self.update_status("queued", "Job queued")
             self.is_stopping = True
             raise JobStopRequested("Job returning to queue", return_to_queue=True)
 
@@ -93,10 +125,16 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
     def maybe_save(self):
         if not self.is_ui_trainer:
             return
-        if not self.should_save():
+        save_requested = self.should_save() if self._is_main_process() else False
+        save_requested = bool(self._broadcast_ui_decision(save_requested))
+        if not save_requested:
             return
 
-        self.update_db_key("save_now", False)
+        accelerator = getattr(self, "accelerator", None)
+        if accelerator is not None and self._num_processes() > 1:
+            accelerator.wait_for_everyone()
+        if self._is_main_process():
+            self.update_db_key("save_now", False)
         if self.progress_bar is not None:
             self.progress_bar.pause()
         print_acc(f"\nSaving at step {self.step_num}")
@@ -107,13 +145,20 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
         flush()
         if self.progress_bar is not None:
             self.progress_bar.unpause()
+        if accelerator is not None and self._num_processes() > 1:
+            accelerator.wait_for_everyone()
 
     def maybe_sample(self):
         if not self.is_ui_trainer:
             return
-        if not self.ui_job_store.consume_sample_request():
+        sample_requested = self.ui_job_store.consume_sample_request() if self._is_main_process() else False
+        sample_requested = bool(self._broadcast_ui_decision(sample_requested))
+        if not sample_requested:
             return
 
+        accelerator = getattr(self, "accelerator", None)
+        if accelerator is not None and self._num_processes() > 1:
+            accelerator.wait_for_everyone()
         if self.progress_bar is not None:
             self.progress_bar.pause()
         try:
@@ -132,6 +177,8 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
             finally:
                 if self.progress_bar is not None:
                     self.progress_bar.unpause()
+                if accelerator is not None and self._num_processes() > 1:
+                    accelerator.wait_for_everyone()
 
 
     def on_error(self, e: Exception):
@@ -188,16 +235,18 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
     def done_hook(self):
         super(DiffusionTrainer, self).done_hook()
         if self.is_ui_trainer:
-            self.update_status("completed", "Training completed")
-            # Wait for all async operations to finish before shutting down
-            self.flush_ui_reporting()
+            if self._is_main_process():
+                self.update_status("completed", "Training completed")
+                # Wait for all async operations to finish before shutting down
+                self.flush_ui_reporting()
             self._close_ui_reporting()
             self.ui_job_store.close()
 
     def end_step_hook(self):
         super(DiffusionTrainer, self).end_step_hook()
         if self.is_ui_trainer:
-            self.update_step()
+            if self._is_main_process():
+                self.update_step()
             self.maybe_stop()
             self.maybe_save()
             self.maybe_sample()
@@ -206,21 +255,24 @@ class DiffusionTrainer(UIReportingMixin, SDTrainer):
         super().hook_before_model_load()
         if self.is_ui_trainer:
             self.maybe_stop()
-            self.update_status("running", "Loading model")
+            if self._is_main_process():
+                self.update_status("running", "Loading model")
 
     def before_dataset_load(self):
         super().before_dataset_load()
         if self.is_ui_trainer:
             self.maybe_stop()
-            self.update_status("running", "Loading dataset")
+            if self._is_main_process():
+                self.update_status("running", "Loading dataset")
 
     def hook_before_train_loop(self):
         super().hook_before_train_loop()
         if self.is_ui_trainer:
             self.maybe_stop()
-            self.update_step()
-            self.update_status("running", "Training")
-            self.timer.add_after_print_hook(self.handle_timing_print_hook)
+            if self._is_main_process():
+                self.update_step()
+                self.update_status("running", "Training")
+                self.timer.add_after_print_hook(self.handle_timing_print_hook)
 
     def status_update_hook_func(self, string):
         self.update_status("running", string)

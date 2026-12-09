@@ -6,7 +6,7 @@ import path from 'path';
 import { TOOLKIT_ROOT } from '../paths';
 import type { DatasetSummary } from '../types';
 import { makeRemoteDatasetRef } from '../utils/remoteDatasetRefs';
-import { listDatasetSummaries } from './encryptedDatasets';
+import { listDatasetSummaries } from './plainDatasets';
 import { prepareHfTokenEnv } from './hfTokenEnv';
 import { getToolkitPythonPath } from './pythonPath';
 import { getHFToken } from './settings';
@@ -162,6 +162,7 @@ function parseJsonResult(stdout: string) {
 async function runHfDatasetScript<T>(payload: Record<string, unknown>, timeoutMs: number): Promise<T> {
   const tempDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'aitk-hf-dataset-'));
   const inputPath = path.join(tempDir, 'input.json');
+  const outputJsonPath = path.join(tempDir, 'output.json');
   const scriptPath = path.join(TOOLKIT_ROOT, 'scripts', 'import_hf_dataset.py');
   const token = await getHFToken();
   const telemetryEnabled = await isTelemetryEnabled();
@@ -173,15 +174,19 @@ async function runHfDatasetScript<T>(payload: Record<string, unknown>, timeoutMs
   try {
     await fsp.writeFile(inputPath, JSON.stringify(payload), 'utf8');
     const stdout = await new Promise<string>((resolve, reject) => {
-      const subprocess = spawn(getToolkitPythonPath(), ['-u', scriptPath, '--input', inputPath], {
-        cwd: TOOLKIT_ROOT,
-        env: {
-          ...preparedHfEnv.env,
-          HF_HUB_ENABLE_HF_TRANSFER: process.platform === 'win32' ? '0' : '1',
-          ...telemetryChildProcessEnv(telemetryEnabled),
+      const subprocess = spawn(
+        getToolkitPythonPath(),
+        ['-u', scriptPath, '--input', inputPath, '--output-json', outputJsonPath],
+        {
+          cwd: TOOLKIT_ROOT,
+          env: {
+            ...preparedHfEnv.env,
+            HF_HUB_ENABLE_HF_TRANSFER: process.platform === 'win32' ? '0' : '1',
+            ...telemetryChildProcessEnv(telemetryEnabled),
+          },
+          windowsHide: true,
         },
-        windowsHide: true,
-      });
+      );
 
       let stdoutText = '';
       let stderrText = '';
@@ -231,6 +236,10 @@ async function runHfDatasetScript<T>(payload: Record<string, unknown>, timeoutMs
       });
     });
 
+    const outputJson = await fsp.readFile(outputJsonPath, 'utf8').catch(() => '');
+    if (outputJson.trim()) {
+      return JSON.parse(outputJson) as T;
+    }
     return parseJsonResult(stdout) as T;
   } finally {
     await preparedHfEnv.cleanup();
@@ -291,7 +300,6 @@ export async function importHfDataset(datasetsRoot: string, rawRequest: unknown)
     const allDatasets = await listDatasetSummaries(datasetsRoot);
     const dataset = allDatasets.find(item => item.name === importedName) || {
       name: importedName,
-      encrypted: false,
       source: 'local' as const,
       worker_id: 'local',
       worker_name: 'Local',

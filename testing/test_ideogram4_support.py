@@ -803,10 +803,6 @@ class IdeogramJsonCaptionerBehaviorTest(unittest.TestCase):
         exceptions_module = types.ModuleType("toolkit.exceptions")
         exceptions_module.JobStopRequested = type("JobStopRequested", (Exception,), {})
 
-        encrypted_module = types.ModuleType("toolkit.encrypted_dataset")
-        encrypted_module.EncryptedDatasetReader = object
-        encrypted_module.is_encrypted_dataset_path = lambda *_args, **_kwargs: False
-
         train_tools_module = types.ModuleType("toolkit.train_tools")
         train_tools_module.get_torch_dtype = lambda *_args, **_kwargs: None
 
@@ -822,7 +818,6 @@ class IdeogramJsonCaptionerBehaviorTest(unittest.TestCase):
             "jobs": jobs_module,
             "jobs.process": process_module,
             "toolkit.exceptions": exceptions_module,
-            "toolkit.encrypted_dataset": encrypted_module,
             "toolkit.train_tools": train_tools_module,
             "toolkit.ui_database": ui_database_module,
         }
@@ -839,7 +834,6 @@ class IdeogramJsonCaptionerBehaviorTest(unittest.TestCase):
 
         captioner = object.__new__(BaseCaptioner)
         captioner.caption_config = types.SimpleNamespace(output_format="ideogram_json")
-        captioner.encrypted_reader = None
         return captioner
 
     def _caption_warnings(self, caption: dict) -> list[str]:
@@ -1260,7 +1254,6 @@ class IdeogramJsonCaptionerBehaviorTest(unittest.TestCase):
             image_path.write_bytes(b"not decoded by file discovery")
             (root / "image.txt").write_text("existing text caption", encoding="utf-8")
 
-            captioner.encrypted_reader = None
             captioner.file_paths = []
             captioner.caption_config = types.SimpleNamespace(
                 output_format="ideogram_json",
@@ -1283,7 +1276,6 @@ class IdeogramJsonCaptionerBehaviorTest(unittest.TestCase):
             (root / "image.txt").write_text("existing text caption", encoding="utf-8")
             (root / "image.json").write_text("{}", encoding="utf-8")
 
-            captioner.encrypted_reader = None
             captioner.file_paths = []
             captioner.caption_config = types.SimpleNamespace(
                 output_format="ideogram_json",

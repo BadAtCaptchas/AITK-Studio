@@ -43,11 +43,9 @@ export function parseRemoteDatasetRef(value: string | null | undefined): RemoteD
 export function shouldImportRemoteDatasetForWorker(
   value: string | null | undefined,
   targetWorkerID: string | null | undefined,
-  encrypted = false,
 ) {
   const parsed = parseRemoteDatasetRef(value);
   if (!parsed) return false;
-  if (encrypted) return true;
   if (!targetWorkerID || targetWorkerID === 'local') return true;
   return parsed.workerID !== targetWorkerID;
 }
@@ -86,8 +84,4 @@ export function parseRemoteDatasetAssetRef(value: string | null | undefined): Re
   } catch {
     return null;
   }
-}
-
-export function remoteDatasetRememberKey(workerID: string, datasetName: string) {
-  return `${workerID}:${datasetName}`;
 }

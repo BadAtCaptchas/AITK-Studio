@@ -8,10 +8,10 @@ MAX_CAPTION_BYTES = 1024 * 1024
 
 
 def expand_caption_tokens(prompt, file_path, *, caption_reader=None):
-    """Expand local sibling files or use the caller's encrypted-caption reader.
+    """Expand local sibling files or use the caller's custom caption reader.
 
     Missing, invalid, oversized or escaping files expand to blank. A supplied
-    reader is authoritative: encrypted data must never fall back to plaintext.
+    reader is authoritative when provided.
     """
     if not prompt or '<caption.' not in prompt:
         return prompt

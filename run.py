@@ -107,8 +107,31 @@ def mark_process_stopping(process, status=None, info=None):
             print_acc(f"Error updating stop status: {e}")
 
 
+def _report_fallback_ui_status(status: str, info: str):
+    if not accelerator.is_main_process:
+        return
+    job_id = (os.environ.get("AITK_JOB_ID") or "").strip()
+    if not job_id:
+        return
+    try:
+        from toolkit.ui_database import UIJobStore
+
+        sqlite_db_path = os.environ.get("AITK_SQLITE_PATH", "./aitk_db.db")
+        store = UIJobStore(job_id, sqlite_db_path)
+        try:
+            store.update_status(status, info)
+        finally:
+            store.close()
+    except Exception as db_err:
+        print_acc(f"Error reporting fallback UI status: {db_err}")
+
+
 def run_process_error_handler(process, e):
     if process is None:
+        if isinstance(e, (KeyboardInterrupt, JobStopRequested)):
+            _report_fallback_ui_status("stopped", "Job stopped")
+        else:
+            _report_fallback_ui_status("error", str(e))
         return
     try:
         process.on_error(e)

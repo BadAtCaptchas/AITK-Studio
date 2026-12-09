@@ -25,7 +25,11 @@ export default async function processQueue() {
     for (let pass = 0; pass < 2; pass++) {
       let decision: QueueDecision;
       try {
-        decision = await withLocalQueueTransition(listedQueue.gpu_ids, () => inspectQueue(listedQueue.gpu_ids), { wait: false });
+        decision = await withLocalQueueTransition(
+          listedQueue.gpu_ids,
+          () => inspectQueue(listedQueue.gpu_ids),
+          { wait: false },
+        );
       } catch (error) {
         if (error instanceof LeaseBusyError) break;
         throw error;
@@ -48,27 +52,37 @@ async function inspectQueue(gpuIds: string): Promise<QueueDecision> {
   const queue = await db.queues.findByGpuIds(gpuIds, 'local');
   if (!queue) return { kind: 'idle' };
   if (!queue.is_running) {
-    const runningJobs: Job[] = await db.jobs.list({
-      status: 'running',
+    const activeJobs: Job[] = await db.jobs.list({
+      status: ['starting', 'running', 'stopping'],
       gpu_ids: queue.gpu_ids,
       worker_id: 'local',
     });
+    const managedActiveJobs = activeJobs.filter(job => !isSecureRemoteOllamaCaptionJobConfigJson(job.job_config));
 
-    for (const job of runningJobs.filter(job => !isSecureRemoteOllamaCaptionJobConfigJson(job.job_config))) {
-      console.log(`Stopping job ${job.id} on GPU(s) ${job.gpu_ids}`);
-      await db.jobs.updateIf(job.id, { attempt_id: job.attempt_id ?? null, status: job.status }, {
-        return_to_queue: true,
-        info: 'Stopping job...',
-      });
+    for (const job of managedActiveJobs) {
+      if (job.status === 'running' && !job.return_to_queue && !job.stop) {
+        console.log(`Stopping job ${job.id} on GPU(s) ${job.gpu_ids}`);
+        await db.jobs.updateIf(
+          job.id,
+          { attempt_id: job.attempt_id ?? null, status: job.status },
+          {
+            return_to_queue: true,
+            info: 'Stopping job...',
+          },
+        );
+      }
     }
-    return { kind: 'idle' };
+    const candidateToReconcile = managedActiveJobs[0];
+    return candidateToReconcile ? { kind: 'reconcile', job: candidateToReconcile } : { kind: 'idle' };
   }
 
   const runningJobs: Job[] = await db.jobs.list({
     status: ['starting', 'running', 'stopping'],
     worker_id: 'local',
   });
-  const runningJob = runningJobs.find(job => devicesOverlap(job.gpu_ids, queue.gpu_ids) && !isSecureRemoteOllamaCaptionJobConfigJson(job.job_config));
+  const runningJob = runningJobs.find(
+    job => devicesOverlap(job.gpu_ids, queue.gpu_ids) && !isSecureRemoteOllamaCaptionJobConfigJson(job.job_config),
+  );
   if (runningJob) return { kind: 'reconcile', job: runningJob };
 
   const nextJob: Job | null = await db.jobs.findFirst({

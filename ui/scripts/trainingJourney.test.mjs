@@ -73,7 +73,7 @@ test('raw imports refuse malformed editable structures', () => {
 });
 
 test('Home prioritizes active training, attention, then data preparation', () => {
-  const dataset = { name: 'ceramics', path: '/data/ceramics', itemCount: 8, missingCaptionCount: 2, encrypted: false };
+  const dataset = { name: 'ceramics', path: '/data/ceramics', itemCount: 8, missingCaptionCount: 2 };
   assert.equal(nextHomeAction([], []).label, 'Import data');
   assert.match(nextHomeAction([], [dataset]).description, /not quality/);
   assert.equal(

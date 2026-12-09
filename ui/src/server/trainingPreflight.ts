@@ -37,7 +37,7 @@ export function isAdvisorJobConfig(value: unknown): value is JobConfig {
         (sample.samples != null && (!Array.isArray(sample.samples) || sample.samples.length > 1000 || sample.samples.some(item => !isRecord(item) || !fields(item, ['prompt'], 'string'))))) return false;
     return process.datasets === undefined || (Array.isArray(process.datasets) && process.datasets.length <= 100 && process.datasets.every(dataset =>
       isRecord(dataset) && fields(dataset, ['folder_path', 'caption_ext', 'control_path', 'control_path_1', 'control_path_2', 'control_path_3'], 'string') &&
-      fields(dataset, ['cache_text_embeddings', 'encrypted'], 'boolean') &&
+      fields(dataset, ['cache_text_embeddings'], 'boolean') &&
       (dataset.controls == null || (Array.isArray(dataset.controls) && dataset.controls.every(item => typeof item === 'string')))));
   });
 }

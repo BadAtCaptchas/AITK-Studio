@@ -525,6 +525,7 @@ export function buildAppCommands(mode, port = getUiPort(mode)) {
       {
         label: 'WORKER',
         critical: true,
+        ipc: true,
         command: process.execPath,
         args: [
           tsNodeDevBin,
@@ -557,6 +558,7 @@ export function buildAppCommands(mode, port = getUiPort(mode)) {
       {
         label: 'UPDATER',
         critical: false,
+        ipc: true,
         command: process.execPath,
         args: [updaterScript],
       },
@@ -567,6 +569,7 @@ export function buildAppCommands(mode, port = getUiPort(mode)) {
     {
       label: 'WORKER',
       critical: true,
+      ipc: true,
       command: process.execPath,
       args: [path.join(UI_ROOT, 'dist', 'cron', 'worker.js')],
     },
@@ -585,6 +588,7 @@ export function buildAppCommands(mode, port = getUiPort(mode)) {
     {
       label: 'UPDATER',
       critical: false,
+      ipc: true,
       command: process.execPath,
       args: [updaterScript],
     },

@@ -19,9 +19,25 @@ if _models_path_env:
 else:
     MODELS_PATH = os.path.join(TOOLKIT_ROOT, "models")
 
+OBSOLETE_ENCRYPTED_DATASET_MANIFEST = ".aitk_encrypted_dataset.json"
+ENCRYPTED_DATASETS_REMOVED_MESSAGE = "ENCRYPTED_DATASETS_REMOVED: Encrypted datasets have been removed."
+
 
 def get_path(path):
     # we allow absolute paths, but if it is not absolute, we assume it is relative to the toolkit root
     if not os.path.isabs(path):
         path = os.path.join(TOOLKIT_ROOT, path)
     return path
+
+
+def is_obsolete_encrypted_dataset_path(target_path) -> bool:
+    if not target_path:
+        return False
+    current = os.path.abspath(os.fspath(target_path))
+    while True:
+        if os.path.isfile(os.path.join(current, OBSOLETE_ENCRYPTED_DATASET_MANIFEST)):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent

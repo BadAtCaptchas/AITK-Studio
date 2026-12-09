@@ -50,17 +50,16 @@ class OpenRouterCaptionerTest(unittest.TestCase):
             max_res=512,
         )
         captioner.api_key = ""
-        captioner.encrypted_reader = None
         captioner.is_ideogram_json_output = lambda: output_format in {"ideogram_json", "json"}
         return captioner
 
     def test_load_model_loads_with_valid_api_key(self):
-        captioner = self.make_captioner("x-ai/grok-4.3")
+        captioner = self.make_captioner("x-ai/grok-4.7")
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=False):
             captioner.print_and_status_update = mock.Mock()
             captioner.load_model()
             captioner.print_and_status_update.assert_called_once_with(
-                "Using OpenRouter model x-ai/grok-4.3"
+                "Using OpenRouter model x-ai/grok-4.7"
             )
 
     def test_load_model_allows_non_grok_models(self):
@@ -108,7 +107,7 @@ class OpenRouterCaptionerTest(unittest.TestCase):
         )
 
     def test_build_payload_expands_token_budget_for_json_output(self):
-        captioner = self.make_captioner("x-ai/grok-4.3", output_format="ideogram_json")
+        captioner = self.make_captioner("x-ai/grok-4.7", output_format="ideogram_json")
         captioner._image_to_data_url = mock.Mock(return_value=("data:image/jpeg;base64,abc", (64, 64)))
         captioner.build_caption_prompt = mock.Mock(return_value="Return JSON")
 
@@ -122,7 +121,7 @@ class OpenRouterCaptionerTest(unittest.TestCase):
         )
 
     def test_build_payload_preserves_token_budget_for_text_output(self):
-        captioner = self.make_captioner("x-ai/grok-4.3", output_format="text")
+        captioner = self.make_captioner("x-ai/grok-4.7", output_format="text")
         captioner._image_to_data_url = mock.Mock(return_value=("data:image/jpeg;base64,abc", (64, 64)))
         captioner.build_caption_prompt = mock.Mock(return_value="Describe the image")
 
@@ -133,7 +132,7 @@ class OpenRouterCaptionerTest(unittest.TestCase):
         self.assertEqual(payload["provider"], {"order": ["xai/zdr"]})
 
     def test_get_caption_retries_json_parse_failures_with_larger_budget(self):
-        captioner = self.make_captioner("x-ai/grok-4.3", output_format="ideogram_json")
+        captioner = self.make_captioner("x-ai/grok-4.7", output_format="ideogram_json")
         captioner._build_payload = mock.Mock(return_value=({"max_tokens": 2048}, (64, 64)))
         requested_budgets = []
 

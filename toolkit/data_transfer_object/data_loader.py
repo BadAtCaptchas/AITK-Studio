@@ -115,9 +115,6 @@ class FileItemDTO(
         self.layered_sample = kwargs.get("layered_sample")
         self.is_layered = self.layered_sample is not None
         self.layered_signature = self.layered_sample.signature() if self.is_layered else None
-        self.encrypted_reader = kwargs.get("encrypted_reader", None)
-        self.encrypted_item = kwargs.get("encrypted_item", None)
-        self.is_encrypted = self.encrypted_reader is not None and self.encrypted_item is not None
         self.dataset_config: "DatasetConfig" = kwargs.get("dataset_config", None)
         self.is_audio_model = kwargs.get("is_audio_model", False)
         self.preserve_image_alpha = bool(getattr(kwargs.get("sd"), "preserve_image_alpha", False))
@@ -131,10 +128,7 @@ class FileItemDTO(
         elif self.is_audio_model:
             self.is_video = False
         elif dataset_is_video and (self.dataset_config.include_images_in_video_dataset or getattr(kwargs.get("sd"), "is_multimodal_llm", False)):
-            if self.is_encrypted:
-                self.is_video = self.encrypted_item.mediaKind == "video"
-            else:
-                self.is_video = os.path.splitext(self.path)[1].lower() in VIDEO_EXTENSIONS
+            self.is_video = os.path.splitext(self.path)[1].lower() in VIDEO_EXTENSIONS
         else:
             # Preserve legacy behavior for video datasets unless mixed media
             # was explicitly enabled, including extensionless JSON entries.
@@ -172,21 +166,19 @@ class FileItemDTO(
         self.latent_space_version = kwargs.get("latent_space_version", "sd1")
         self.text_embedding_space_version = kwargs.get("text_embedding_space_version", "sd1")
         self.text_embedding_uses_target_size = kwargs.get("text_embedding_uses_target_size", False)
-        if self.is_encrypted:
-            file_key = self.encrypted_item.id
-        elif dataset_root is not None:
+        if dataset_root is not None:
             # remove dataset root from path
             file_key = self.path.replace(dataset_root, "")
         else:
             file_key = os.path.basename(self.path)
 
-        file_signature = self.layered_signature if self.is_layered else self.encrypted_reader.item_signature(self.encrypted_item) if self.is_encrypted else get_quick_signature_string(self.path)
+        file_signature = self.layered_signature if self.is_layered else get_quick_signature_string(self.path)
         if file_signature is None:
-            raise Exception("Error: Could not get file signature for {self.path}")
+            raise Exception(f"Error: Could not get file signature for {self.path}")
         self.file_signature = file_signature
         # Invalidate sizes recorded before EXIF-aware fast sizing, without
-        # changing content/reference cache identities or encrypted signatures.
-        if not (self.is_encrypted or self.is_layered or self.is_video or self.is_audio_model):
+        # changing content/reference cache identities.
+        if not (self.is_layered or self.is_video or self.is_audio_model):
             file_signature = f"{file_signature}:oriented-size-v1"
 
         use_db_entry = False
@@ -202,26 +194,9 @@ class FileItemDTO(
                 use_db_entry = True
         plain_image_size = kwargs.get("plain_image_size")
         if plain_image_size is not None:
-            if self.is_encrypted or self.is_layered or self.is_video or self.is_audio_model:
+            if self.is_layered or self.is_video or self.is_audio_model:
                 raise ValueError("Precomputed dimensions are only valid for plain still images")
             w, h = plain_image_size
-        elif self.is_encrypted:
-            if self.is_audio_model:
-                w = int(self.encrypted_item.durationMs or 0)
-                h = 1
-                if w <= 0:
-                    waveform, sample_rate = self.encrypted_reader.load_audio_waveform(self.encrypted_item)
-                    w = int((waveform.shape[-1] / sample_rate) * 1000)
-            elif self.is_video:
-                w = int(self.encrypted_item.width or 0)
-                h = int(self.encrypted_item.height or 0)
-            else:
-                w = int(self.encrypted_item.width or 0)
-                h = int(self.encrypted_item.height or 0)
-                if not self._is_valid_dimension(w) or not self._is_valid_dimension(h):
-                    img = self.encrypted_reader.open_image(self.encrypted_item)
-                    w, h = img.size
-            size_database[file_key] = (w, h, file_signature)
         elif self.is_audio_model:
             # get the length of the audio file in ms
             with av.open(self.path) as c:
@@ -292,10 +267,7 @@ class FileItemDTO(
         result = cls.__new__(cls)
         memo[id(self)] = result
         for key, value in self.__dict__.items():
-            if key == "encrypted_reader":
-                setattr(result, key, value)
-            else:
-                setattr(result, key, copy.deepcopy(value, memo))
+            setattr(result, key, copy.deepcopy(value, memo))
         return result
 
     def cleanup(self):

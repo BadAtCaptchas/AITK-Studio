@@ -194,12 +194,15 @@ class Engine:
         return self.jobs.get(request_id)
 
     def cancel(self, request_id: str) -> bool:
-        job = self.jobs.get(request_id)
-        if job is None:
-            return False
-        job.cancel.set()
-        if job.status == "queued":
-            job.status = "cancelled"
+        with self._lock:
+            job = self.jobs.get(request_id)
+            if job is None:
+                return False
+            job.cancel.set()
+            was_queued = job.status == "queued"
+            if was_queued:
+                job.status = "cancelled"
+        if was_queued:
             job.emit("error", message="cancelled", cancelled=True)
             job.finish()
         return True
@@ -310,9 +313,24 @@ class Engine:
             except KeyboardInterrupt:
                 self.stop("stopped")
                 break
-            if job.status != "queued":
+            with self._lock:
+                if job.status != "queued" or job.cancel.is_set():
+                    if job.status == "queued":
+                        job.status = "cancelled"
+                        should_emit_cancel = True
+                    else:
+                        should_emit_cancel = False
+                    should_skip = True
+                else:
+                    job.status = "running"
+                    self.current = job
+                    should_skip = False
+                    should_emit_cancel = False
+            if should_skip:
+                if should_emit_cancel:
+                    job.emit("error", message="cancelled", cancelled=True)
+                    job.finish()
                 continue
-            self.current = job
             try:
                 with self._holder_lock:
                     self._run(job)
@@ -512,6 +530,7 @@ class Engine:
         """Detach/re-attach layer offloading on the loaded holder's components
         at the requested fractions. No weights are reloaded."""
         from toolkit.memory_management import MemoryManager
+        from toolkit.memory_management.offload import attach_layer_offloading
 
         holder = self.holder
         mc = holder.model_config
@@ -527,28 +546,41 @@ class Engine:
         model_module = getattr(holder, "model", None)
         subs = [getattr(model_module, n, None) for n in ("transformer_1", "transformer_2")]
         if model_module is not None and all(m is not None for m in subs):
-            targets += [(m, t_pct) for m in subs]
+            targets += [(m, t_pct, "transformer") for m in subs]
         elif model_module is not None:
-            targets.append((model_module, t_pct))
+            targets.append((model_module, t_pct, "transformer"))
         tes = getattr(holder, "text_encoder", None)
         for te in tes if isinstance(tes, list) else [tes]:
-            targets.append((te, te_pct))
+            targets.append((te, te_pct, "text_encoder"))
 
         desc = f"offload {'on' if enabled else 'off'} (transformer {t_pct:.0%}, text encoder {te_pct:.0%})"
         job.emit("status", message=f"Applying {desc}")
         self.status_cb(f"Applying {desc}")
         changed = 0
-        for module, pct in targets:
+        for module, pct, component in targets:
             if not isinstance(module, torch.nn.Module) or type(module).__name__.startswith("Fake"):
                 continue
-            if next(module.parameters(), None) is None:
+            if next(module.parameters(), None) is None and next(module.buffers(), None) is None:
                 continue
-            if hasattr(module, "_memory_manager"):
+            if hasattr(module, "_memory_manager") or hasattr(module, "_block_offload_manager"):
                 MemoryManager.detach(module)
             if enabled and pct > 0:
                 get_ignore = getattr(module, "get_offload_ignore_modules", None)
                 ignore = get_ignore() if callable(get_ignore) else None
-                MemoryManager.attach(module, device, offload_percent=pct, ignore_modules=list(ignore or []))
+                block_paths = (
+                    holder.get_transformer_block_names()
+                    if component == "transformer" and hasattr(holder, "get_transformer_block_names")
+                    else None
+                )
+                attach_layer_offloading(
+                    holder,
+                    module,
+                    device,
+                    offload_percent=pct,
+                    component=component,
+                    block_paths=block_paths,
+                    ignore_modules=list(ignore or []),
+                )
             else:
                 module.to(device)
             # keep the pool's policy record in sync so a later identical
@@ -611,14 +643,37 @@ class Engine:
     def _resolve_asset(self, value):
         if value is None:
             return None
-        if os.path.isabs(value) and os.path.exists(value):
-            return value
-        cand = os.path.join(self.assets_folder, os.path.basename(value))
-        if os.path.exists(cand):
-            return cand
-        if os.path.exists(value):
-            return os.path.abspath(value)
-        raise FileNotFoundError(f"control image not found: {value}")
+        from pathlib import Path
+
+        allowed_roots = []
+        for root_attr in ("assets_folder", "output_folder"):
+            root_val = getattr(self, root_attr, None)
+            if root_val:
+                try:
+                    allowed_roots.append(Path(root_val).resolve())
+                except OSError:
+                    pass
+
+        def _is_allowed(candidate_path: Path) -> bool:
+            try:
+                resolved = candidate_path.resolve(strict=True)
+            except OSError:
+                return False
+            if not resolved.is_file():
+                return False
+            return any(resolved.is_relative_to(root) for root in allowed_roots)
+
+        raw = str(value).strip()
+        if not raw:
+            raise FileNotFoundError("control image path is empty")
+        if self.assets_folder:
+            cand = Path(self.assets_folder) / os.path.basename(raw)
+            if _is_allowed(cand):
+                return str(cand.resolve())
+        direct = Path(raw)
+        if _is_allowed(direct):
+            return str(direct.resolve())
+        raise FileNotFoundError(f"control image not found within engine assets/outputs: {value}")
 
     def _run(self, job: GenerationJob):
         job.status = "running"

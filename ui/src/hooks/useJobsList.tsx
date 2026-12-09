@@ -40,9 +40,12 @@ export default function useJobsList({
       if (inflight.current || activeScope.current !== scope) return;
       const controller = new AbortController();
       inflight.current = controller;
-      const abort = () => controller.abort();
+      const abort = () => {
+        if (inflight.current === controller) inflight.current = null;
+        controller.abort();
+      };
       signal?.addEventListener('abort', abort, { once: true });
-      if (signal?.aborted) controller.abort();
+      if (signal?.aborted) abort();
       setRefreshing(true);
       setStatus(current => (current === 'idle' ? 'loading' : current));
       try {

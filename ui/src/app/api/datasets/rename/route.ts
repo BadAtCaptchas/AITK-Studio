@@ -1,12 +1,12 @@
-import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { readJsonCommand } from '@/server/commandInput';
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import { renameDatasetFolder, DatasetRenameError } from '@/server/datasetRename';
+import { DatasetRenameError, renameDatasetFolder } from '@/server/datasetRename';
+import { resolveDatasetScope } from '@/server/datasetScope';
+import { renameDatasetWatchersForDataset } from '@/server/datasetWatchers';
+import { withPlainDatasetCommand } from '@/server/plainDatasetCommand';
 import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
 import { renameSecureCaptionSystemPrompt } from '@/server/secureCaptionSettings';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import { makeRemoteDatasetRef } from '@/utils/remoteDatasetRefs';
-import { resolveDatasetScope } from '@/server/datasetScope';
-
 
 async function postCommand(request: Request) {
   try {
@@ -42,9 +42,10 @@ async function postCommand(request: Request) {
     const scope = await resolveDatasetScope();
     const datasetsRoot = scope.datasetsRoot;
     const result = await renameDatasetFolder(datasetsRoot, oldName, newName);
-    {
-      await renameSecureCaptionSystemPrompt(result.oldName, result.name);
-    }
+    await Promise.all([
+      renameSecureCaptionSystemPrompt(result.oldName, result.name),
+      renameDatasetWatchersForDataset(result.oldName, result.name),
+    ]);
     return Response.json(result);
   } catch (error: any) {
     const status =

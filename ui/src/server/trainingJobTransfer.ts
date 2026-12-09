@@ -195,7 +195,6 @@ export function rewriteSameWorkerRemoteDatasetRefs(
     workerID: string;
     workerName?: string;
     datasets: DatasetSummary[];
-    allowEncrypted?: boolean;
   },
 ) {
   const refs = collectSameWorkerRemoteDatasetReferences(rawJobConfig, options.workerID);
@@ -209,11 +208,6 @@ export function rewriteSameWorkerRemoteDatasetRefs(
     const dataset = datasetByName.get(ref.datasetName);
     if (!dataset) {
       throw new Error(`Remote dataset "${ref.datasetName}" was not found on worker "${workerLabel}".`);
-    }
-    if (dataset.encrypted && !options.allowEncrypted) {
-      throw new Error(
-        `Encrypted remote dataset "${ref.datasetName}" must be imported before it can be used on worker "${workerLabel}".`,
-      );
     }
     if (!dataset.path) {
       throw new Error(`Remote dataset "${ref.datasetName}" on worker "${workerLabel}" did not report a local path.`);

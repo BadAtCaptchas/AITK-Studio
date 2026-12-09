@@ -33,7 +33,6 @@ type Props = {
   jobConfig: CaptionJobConfig;
   setJobConfig: (value: any, key?: string) => void;
   datasetPath: string;
-  encryptedDatasetKeyB64?: string | null;
   gpuIDs: string | null;
   setGpuIDs: (value: string | null) => void;
   gpuList: any;
@@ -42,7 +41,6 @@ type Props = {
 };
 
 type CaptionEstimate = {
-  encrypted?: boolean;
   mediaCount: number | null;
   estimatedCostUsd: number | null;
   pricing?: {
@@ -84,7 +82,6 @@ const CaptionSimpleJob: React.FC<Props> = ({
   jobConfig,
   setJobConfig,
   datasetPath,
-  encryptedDatasetKeyB64,
   gpuIDs,
   setGpuIDs,
   gpuList,
@@ -239,12 +236,6 @@ const CaptionSimpleJob: React.FC<Props> = ({
           </div>
         )}
       </div>
-      {usesOpenRouter && encryptedDatasetKeyB64 && (
-        <div className="mt-4 rounded-md border border-amber-900 bg-amber-950/30 px-3 py-2 text-sm text-amber-200">
-          OpenRouter cannot caption encrypted datasets. Use a copied unencrypted dataset, then encrypt the completed
-          result.
-        </div>
-      )}
       {additionalSections.includes('caption.remote_ollama_worker_id') && (
         <div className="mt-4">
           <SelectInput

@@ -2,7 +2,6 @@ import { hasObsoleteWorkspaceScope, hasObsoleteWorkspaceHeaders } from '@/utils/
 import { isRequestAuthenticated } from '@/utils/authSession';
 import { isRemoteDatasetAssetSignatureValid } from '@/server/remoteDatasetAssetAccess';
 import { browserRequestError } from '@/server/ingressPolicy';
-import { internalOperationAuthorized } from '@/server/operationKeys';
 
 const publicReadMethods = new Set(['GET', 'HEAD']);
 const remoteDatasetAssetsRoute = '/api/remote-datasets/assets';
@@ -10,8 +9,14 @@ const remoteDatasetAssetsRoute = '/api/remote-datasets/assets';
 function signedRemoteDatasetAssetRequest(params: URLSearchParams, method: string) {
   const type = params.get('type') || 'img';
   if (type !== 'img' && type !== 'file' && type !== 'audio-art') return false;
-  return isRemoteDatasetAssetSignatureValid(params.get('worker_id') || '', params.get('path') || '',
-    params.get('expires'), params.get('sig'), type, method);
+  return isRemoteDatasetAssetSignatureValid(
+    params.get('worker_id') || '',
+    params.get('path') || '',
+    params.get('expires'),
+    params.get('sig'),
+    type,
+    method,
+  );
 }
 
 export async function proxy(request: Request): Promise<Response | null> {
@@ -26,9 +31,6 @@ export async function proxy(request: Request): Promise<Response | null> {
 
   const tokenToUse = process.env.AI_TOOLKIT_AUTH || null;
   const { pathname } = new URL(request.url);
-  if (pathname.startsWith('/api/internal/operation-keys/')) {
-    return internalOperationAuthorized(request.headers) ? null : Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
 
   if (tokenToUse && pathname.startsWith('/api/')) {
     // The auth endpoint validates login credentials itself and must be reachable

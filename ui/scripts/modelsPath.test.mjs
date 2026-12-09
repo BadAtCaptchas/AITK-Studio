@@ -56,5 +56,5 @@ test('settings and launcher expose the resolved models path without replacing se
   assert.match(launcher, /prepareHfTokenEnv/);
   assert.match(launcher, /offlineChildProcessEnv/);
   assert.doesNotMatch(launcher, /AITK_ENCRYPTED_DATASET_KEYS_B64/);
-  assert.match(launcher, /ENCRYPTED_DATASET_MIGRATION_REQUIRED/);
+  assert.match(launcher, /ENCRYPTED_DATASETS_REMOVED/);
 });

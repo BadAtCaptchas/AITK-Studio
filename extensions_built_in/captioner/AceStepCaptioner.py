@@ -18,14 +18,13 @@ from optimum.quanto import freeze
 from toolkit.basic import flush
 from toolkit.util.quantize import quantize, get_qtype
 
-from .BaseCaptioner import BaseCaptioner, CaptionConfig
+from .BaseCaptioner import BaseCaptioner, CaptionConfig, is_failed_caption, sanitize_caption_text
 import transformers
 import logging
 import warnings
 
 # transformers.logging.set_verbosity_error()
 warnings.filterwarnings("ignore")
-logging.disable(logging.WARNING)
 
 TARGET_SAMPLE_RATE = 16000
 CAPTIONER_ID = "ACE-Step/acestep-captioner"
@@ -602,9 +601,16 @@ class AceStepCaptioner(BaseCaptioner):
             total=len(self.file_paths), desc="Captioning files", unit="file", smoothing=0.9
         )
 
+        self.caption_success_count = 0
+        self.caption_failure_count = 0
+
         def finish(file_path, caption):
-            if caption is not None:
-                self.save_caption_for_file(file_path, caption)
+            cleaned = sanitize_caption_text(str(caption or "")).strip() if caption is not None else ""
+            if caption is not None and not is_failed_caption(cleaned):
+                self.save_caption_for_file(file_path, cleaned)
+                self.caption_success_count += 1
+            else:
+                self.caption_failure_count += 1
             self.step_num += 1
             self.update_step()
             pbar.update(1)
@@ -646,6 +652,10 @@ class AceStepCaptioner(BaseCaptioner):
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
             pbar.close()
+        if self.file_paths and self.caption_success_count == 0 and self.caption_failure_count > 0:
+            raise RuntimeError(
+                f"Captioning failed: no captions were generated for {self.caption_failure_count} attempted file(s)."
+            )
 
     def get_caption_for_file(self, file_path: str) -> str:
         try:

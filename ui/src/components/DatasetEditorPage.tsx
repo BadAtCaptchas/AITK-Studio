@@ -1,13 +1,10 @@
 'use client';
 import useScopedState from '@/hooks/useScopedState';
-import DatasetDecryption from '@/components/DatasetDecryption';
 import { getTrainingReturnPath } from '@/hooks/useTrainingDraft';
 import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { useRouter, useSearchParams } from '@/navigation';
 import { ArrowLeft, Ban, ChevronRight, ImageOff, Loader2, MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import DatasetImageStudio, {
-  type BulkCaptionActionRequest,
-  type BulkCaptionActionResult,
   type DatasetStudioItem,
   type DeleteImagesResult,
 } from '@/components/DatasetImageStudio';
@@ -28,19 +25,8 @@ import { PageNotice } from '@/components/OperatorPrimitives';
 import { openCaptionDatasetModal } from '@/components/CaptionDatasetModal';
 import useDatasetWatcherLiveRefresh from '@/hooks/useDatasetWatcherLiveRefresh';
 import { aggregateAutoCaptionProgress } from '@/utils/datasetWatcherStatus';
-import type { DatasetSummary, EncryptedDatasetCatalog, EncryptedDatasetItem, EncryptedDatasetManifest } from '@/types';
-import {
-  arrayBufferToBase64,
-  captionObjectPath,
-  decryptCatalog,
-  exportRawAesKey,
-  getRememberedEncryptedDatasetKey,
-  importRawAesKey,
-  rememberEncryptedDatasetKey,
-  unlockEncryptedDatasetKey,
-} from '@/utils/encryptedDatasets';
-import { makeRemoteDatasetRef, remoteDatasetRememberKey } from '@/utils/remoteDatasetRefs';
-import { parseCaptionKeywordQuery, removeCaptionKeywords } from '@/utils/captionKeywordSearch';
+import type { DatasetSummary } from '@/types';
+import { makeRemoteDatasetRef } from '@/utils/remoteDatasetRefs';
 import DatasetActionBar from '@/components/DatasetActionBar';
 import LayeredDocumentsButton from '@/components/LayeredDocumentsButton';
 import CaptionMonitor from '@/components/CaptionMonitor';
@@ -68,7 +54,6 @@ export default function DatasetEditorPage({
   );
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const { settings } = useSettings();
-  const [encryptedManifest, setEncryptedManifest] = useState<EncryptedDatasetManifest | null>(null);
   const [isRenameModalOpen, setIsRenameModalOpen] = useState(false);
   const [renameDatasetName, setRenameDatasetName] = useState(datasetName);
   const [isRenamingDataset, setIsRenamingDataset] = useState(false);
@@ -76,6 +61,8 @@ export default function DatasetEditorPage({
   const [isDeletingDataset, setIsDeletingDataset] = useState(false);
   const [datasetActionError, setDatasetActionError] = useState('');
   const [datasetMenuOpen, setDatasetMenuOpen] = useState(false);
+  const datasetMenuRef = useRef<HTMLDivElement | null>(null);
+  const datasetMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [defaultWatchSourcePath, setDefaultWatchSourcePath] = useScopedState(
     JSON.stringify([datasetName, workerID]),
     '',
@@ -96,8 +83,10 @@ export default function DatasetEditorPage({
     [datasetName, effectiveDatasetRoot],
   );
   const canUseDatasetCaptionJob = !isRemoteDataset;
-  const canUseWatchFolders = !isRemoteDataset && !encryptedManifest;
-  const isRefreshingRef = useRef(false);
+  const canUseWatchFolders = !isRemoteDataset;
+  const refreshGenerationRef = useRef(0);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const pendingBackgroundRefreshRef = useRef(false);
   const refreshImageList = useCallback(
     (
       dbName: string,
@@ -105,50 +94,96 @@ export default function DatasetEditorPage({
         background?: boolean;
       } = {},
     ) => {
-      if (isRefreshingRef.current) return;
-      isRefreshingRef.current = true;
-      const preserveDirtyStudio = hasStudioUnsavedChangesRef.current && !options.background;
-      if (!options.background && !preserveDirtyStudio) setStatus('loading');
-      apiClient
-        .post('/api/datasets/listImages', {
-          datasetName: dbName,
-          worker_id: workerID,
-          compact: true,
-        })
-        .then((res: { data: unknown }) => {
-          const data = res.data;
-          if (!data || typeof data !== 'object') {
-            setImgList([]);
+      const executeRefresh = (
+        targetDbName: string,
+        refreshOptions: {
+          background?: boolean;
+        } = {},
+      ) => {
+        if (refreshOptions.background && refreshAbortRef.current) {
+          pendingBackgroundRefreshRef.current = true;
+          return;
+        }
+        pendingBackgroundRefreshRef.current = false;
+        refreshAbortRef.current?.abort();
+        const controller = new AbortController();
+        refreshAbortRef.current = controller;
+        const generation = ++refreshGenerationRef.current;
+
+        const preserveDirtyStudio = hasStudioUnsavedChangesRef.current && !refreshOptions.background;
+        if (!refreshOptions.background && !preserveDirtyStudio) setStatus('loading');
+        apiClient
+          .post(
+            '/api/datasets/listImages',
+            {
+              datasetName: targetDbName,
+              worker_id: workerID,
+              compact: true,
+            },
+            { signal: controller.signal },
+          )
+          .then((res: { data: unknown }) => {
+            if (controller.signal.aborted || generation !== refreshGenerationRef.current) return;
+            const data = res.data;
+            if (!data || typeof data !== 'object') {
+              setImgList([]);
+              setStatus('success');
+              return;
+            }
+            const record = data as Record<string, unknown>;
+            const root = typeof record.root === 'string' ? record.root : null;
+            const images = Array.isArray(record.images) ? record.images : [];
+            setImgList(
+              images
+                .map(image => normalizeDatasetImageListItem(image, root))
+                .filter((image): image is DatasetImageListItem => image !== null),
+            );
             setStatus('success');
-            return;
-          }
-          const record = data as Record<string, unknown>;
-          if (record.encrypted) {
-            setEncryptedManifest((record.manifest as EncryptedDatasetManifest) ?? null);
-            setImgList([]);
-            setStatus('success');
-            return;
-          }
-          setEncryptedManifest(null);
-          const root = typeof record.root === 'string' ? record.root : null;
-          const images = Array.isArray(record.images) ? record.images : [];
-          setImgList(
-            images
-              .map(image => normalizeDatasetImageListItem(image, root))
-              .filter((image): image is DatasetImageListItem => image !== null),
-          );
-          setStatus('success');
-        })
-        .catch(error => {
-          console.error('Error fetching images:', error);
-          if (!options.background && !preserveDirtyStudio) setStatus('error');
-        })
-        .finally(() => {
-          isRefreshingRef.current = false;
-        });
+          })
+          .catch(error => {
+            if (controller.signal.aborted || generation !== refreshGenerationRef.current) return;
+            console.error('Error fetching images:', error);
+            if (!refreshOptions.background && !preserveDirtyStudio) setStatus('error');
+          })
+          .finally(() => {
+            if (refreshAbortRef.current === controller) {
+              refreshAbortRef.current = null;
+            }
+            if (pendingBackgroundRefreshRef.current && !controller.signal.aborted) {
+              pendingBackgroundRefreshRef.current = false;
+              executeRefresh(targetDbName, { background: true });
+            }
+          });
+      };
+      executeRefresh(dbName, options);
     },
     [workerID],
   );
+  useEffect(() => {
+    return () => {
+      refreshGenerationRef.current += 1;
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (!datasetMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (datasetMenuRef.current?.contains(target) || datasetMenuButtonRef.current?.contains(target)) return;
+      setDatasetMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDatasetMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [datasetMenuOpen]);
   const datasetWatcherLive = useDatasetWatcherLiveRefresh({
     enabled: status === 'success' && canUseWatchFolders,
     datasetName,
@@ -160,7 +195,7 @@ export default function DatasetEditorPage({
     () => aggregateAutoCaptionProgress(datasetWatcherLive.watchers, datasetWatcherLive.statuses, datasetName),
     [datasetName, datasetWatcherLive.statuses, datasetWatcherLive.watchers],
   );
-  useOpenImagesModalOnDrag(encryptedManifest ? '' : datasetName, () => refreshImageList(datasetName), {
+  useOpenImagesModalOnDrag(datasetName, () => refreshImageList(datasetName), {
     workerID,
   });
   const plainStudioItems = useMemo<DatasetStudioItem[]>(
@@ -306,7 +341,7 @@ export default function DatasetEditorPage({
       textColor = 'text-red-100';
       iconColor = 'text-red-400';
     }
-    if (status == 'success' && !encryptedManifest && imgList.length === 0) {
+    if (status == 'success' && imgList.length === 0) {
       icon = <ImageOff className="h-8 w-8" />;
       text = 'No Images Found';
       subtitle = 'This dataset is empty. Click "Add Images" to get started.';
@@ -323,7 +358,7 @@ export default function DatasetEditorPage({
           <div>
             <h3 className="text-sm font-semibold">{text}</h3>
             <p className="mt-1 text-sm opacity-75">{subtitle}</p>
-            {status === 'success' && !encryptedManifest && imgList.length === 0 && (
+            {status === 'success' && imgList.length === 0 && (
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button
                   className="operator-button whitespace-nowrap border-brand-800 bg-brand-950/70 text-brand-100"
@@ -352,11 +387,8 @@ export default function DatasetEditorPage({
     );
   })();
   const handleDeleteImages = async (targetItems: DatasetStudioItem[]): Promise<DeleteImagesResult> => {
-    const uniqueItems = Array.from(
-      new Map(targetItems.map(item => [item.kind === 'plain' ? item.path : item.item.id, item] as const)).values(),
-    );
-    const plainPaths = uniqueItems.flatMap(item => (item.kind === 'plain' ? [item.path] : []));
-    const encryptedItems = uniqueItems.flatMap(item => (item.kind === 'encrypted' ? [item.item] : []));
+    const uniqueItems = Array.from(new Map(targetItems.map(item => [item.path, item] as const)).values());
+    const plainPaths = uniqueItems.map(item => item.path);
     const removedKeys: string[] = [];
     let deleted = 0;
     let skipped = 0;
@@ -372,11 +404,13 @@ export default function DatasetEditorPage({
       failed += Number(data.failed || 0);
       removedKeys.push(...removedPaths);
       if (removedPaths.length > 0) {
+        refreshGenerationRef.current += 1;
+        refreshAbortRef.current?.abort();
+        refreshAbortRef.current = null;
         const removedPathSet = new Set(removedPaths);
         setImgList(previous => previous.filter(image => !removedPathSet.has(image.img_path)));
       }
     }
-    if (encryptedItems.length) throw new Error('ENCRYPTED_DATASET_MIGRATION_REQUIRED');
     return {
       requested: uniqueItems.length,
       deleted,
@@ -394,12 +428,6 @@ export default function DatasetEditorPage({
       className="h-[34px] flex-shrink-0 !rounded-[4px] !bg-brand-500 !px-3 !py-0 !text-[12px] !font-semibold !text-[var(--brand-ink)] hover:!bg-brand-600"
     />
   ) : null;
-  if (encryptedManifest)
-    return (
-      <div className="p-6">
-        <DatasetDecryption datasetName={datasetName} workerID={workerID} manifest={encryptedManifest} />
-      </div>
-    );
 
   return (
     <>
@@ -461,18 +489,17 @@ export default function DatasetEditorPage({
               <Loader2 className="h-3.5 w-3.5 animate-spin" /> Processing queue
             </span>
           )}
-          {!isRemoteDataset && !encryptedManifest && (
+          {!isRemoteDataset && (
             <DatasetWatcherProgressBadge progress={autoCaptionProgress} className="hidden md:inline-flex" />
           )}
-          {!isRemoteDataset && !encryptedManifest && <DatasetActionBar datasetName={datasetName} />}
-          {!encryptedManifest && (
-            <LayeredDocumentsButton
-              datasetName={datasetName}
-              workerID={workerID}
-              onChanged={() => refreshImageList(datasetName)}
-            />
-          )}
+          {!isRemoteDataset && <DatasetActionBar datasetName={datasetName} />}
+          <LayeredDocumentsButton
+            datasetName={datasetName}
+            workerID={workerID}
+            onChanged={() => refreshImageList(datasetName)}
+          />
           <button
+            ref={datasetMenuButtonRef}
             type="button"
             onClick={() => setDatasetMenuOpen(open => !open)}
             className="flex h-8 w-8 items-center justify-center rounded-[4px] border border-gray-800 bg-gray-950 text-gray-400 hover:text-white"
@@ -485,7 +512,10 @@ export default function DatasetEditorPage({
       </TopBar>
 
       {datasetMenuOpen && (
-        <div className="absolute right-4 top-[60px] z-50 w-56 rounded-[4px] border border-gray-800 bg-gray-950 p-1.5 shadow-2xl">
+        <div
+          ref={datasetMenuRef}
+          className="absolute right-4 top-[60px] z-50 w-56 rounded-[4px] border border-gray-800 bg-gray-950 p-1.5 shadow-2xl"
+        >
           <button
             type="button"
             onClick={() => {
@@ -554,7 +584,7 @@ export default function DatasetEditorPage({
           />
         )}
       </MainContent>
-      {!isRemoteDataset && !encryptedManifest && <CaptionMonitor datasetPath={datasetPath} />}
+      {!isRemoteDataset && <CaptionMonitor datasetPath={datasetPath} />}
       <Modal
         isOpen={isRenameModalOpen}
         onClose={closeRenameModal}

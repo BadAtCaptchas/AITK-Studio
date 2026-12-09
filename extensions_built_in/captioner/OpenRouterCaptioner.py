@@ -16,8 +16,13 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_API_KEY_ENV_NAMES = ("OPENROUTER_API_KEY", "AITK_OPENROUTER_API_KEY")
 OPENROUTER_JSON_MIN_TOKENS = 2048
 OPENROUTER_JSON_MAX_RETRY_TOKENS = 8192
-OPENROUTER_GROK_MODEL = "x-ai/grok-4.3"
+OPENROUTER_GROK_MODEL = "x-ai/grok-4.7"
 OPENROUTER_GROK_ZDR_PROVIDER = "xai/zdr"
+RETIRED_OPENROUTER_GROK_MODELS = frozenset({
+    "x-ai/grok-4-fast",
+    "x-ai/grok-4.1-fast",
+    "x-ai/grok-4.3",
+})
 
 
 class OpenRouterCaptionConfig(CaptionConfig):
@@ -41,11 +46,6 @@ class OpenRouterCaptioner(BaseCaptioner):
         self.api_key = ""
 
     def load_model(self):
-        if self.encrypted_reader is not None:
-            raise ValueError(
-                "OpenRouter captioning is not supported for encrypted datasets. "
-                "Caption an unencrypted copy, then encrypt the finished dataset if needed."
-            )
         for env_name in OPENROUTER_API_KEY_ENV_NAMES:
             value = os.environ.get(env_name, "").strip()
             if value:
@@ -171,13 +171,16 @@ class OpenRouterCaptioner(BaseCaptioner):
                 ],
             }
         )
+        model_id = self.caption_config.model_name_or_path.strip()
+        if model_id in RETIRED_OPENROUTER_GROK_MODELS:
+            model_id = OPENROUTER_GROK_MODEL
         payload = {
-            "model": self.caption_config.model_name_or_path.strip(),
+            "model": model_id,
             "messages": messages,
             "stream": False,
             "max_tokens": self._caption_max_tokens(),
         }
-        if payload["model"] == OPENROUTER_GROK_MODEL:
+        if payload["model"] == OPENROUTER_GROK_MODEL or payload["model"].startswith("x-ai/grok-4"):
             payload["provider"] = {"order": [OPENROUTER_GROK_ZDR_PROVIDER]}
         if self.caption_config.temperature is not None:
             payload["temperature"] = float(self.caption_config.temperature)
@@ -199,9 +202,30 @@ class OpenRouterCaptioner(BaseCaptioner):
     def get_caption_for_file(self, file_path: str) -> str:
         payload, image_size = self._build_payload(file_path)
         last_error = None
+        schema_fallback_applied = False
         for attempt in range(1, 4):
             payload["max_tokens"] = self._caption_max_tokens(attempt)
-            data = self._request_json(payload)
+            try:
+                data = self._request_json(payload)
+            except RuntimeError as exc:
+                if (
+                    not schema_fallback_applied
+                    and self.is_ideogram_json_output()
+                    and isinstance(payload.get("response_format"), dict)
+                    and payload["response_format"].get("type") == "json_schema"
+                ):
+                    schema_fallback_applied = True
+                    payload["response_format"] = {"type": "json_object"}
+                    if isinstance(payload.get("provider"), dict):
+                        provider_copy = dict(payload["provider"])
+                        provider_copy.pop("require_parameters", None)
+                        if provider_copy:
+                            payload["provider"] = provider_copy
+                        else:
+                            payload.pop("provider", None)
+                    data = self._request_json(payload)
+                else:
+                    raise
             caption = self._message_content_text(data)
             if caption:
                 try:

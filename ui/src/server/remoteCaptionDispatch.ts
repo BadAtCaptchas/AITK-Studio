@@ -1,18 +1,15 @@
-import { beginOperationCommit, checkpointOperation, getOperation } from './operations';
 import fsp from 'fs/promises';
 import path from 'path';
-import { db, type WorkerNodeRecord } from './db';
-import { resolveConfigPath } from './encryptedDatasets';
-import { DATASET_MIGRATION_MESSAGE } from './datasetDecryption';
-import { getDatasetsRoot } from './settings';
-import { resolveDatasetDirectoryInsideRoot } from './remoteCaptionSecurity';
+import type { Job } from '../types';
 import { createDatasetExportArchive, datasetExportFileName } from './datasetTransfer';
+import { db, type WorkerNodeRecord } from './db';
+import { beginOperationCommit, checkpointOperation, getOperation } from './operations';
 import {
-  remoteJson,
-  syncRemoteJob,
-  uploadDatasetArchiveToWorker,
-  withoutRemoteRedirects,
-} from './remoteClient';
+  ENCRYPTED_DATASETS_REMOVED_CODE,
+  ENCRYPTED_DATASETS_REMOVED_MESSAGE,
+  isObsoleteEncryptedDatasetFolder,
+  resolveConfigPath,
+} from './plainDatasets';
 import {
   buildInitialRemoteCaptionState,
   buildRemoteOllamaCaptionJobConfig,
@@ -21,7 +18,14 @@ import {
   remoteCaptionDatasetName,
   setRemoteCaptionState,
 } from './remoteCaptionJobs';
-import type { EncryptedDatasetStartKey, Job } from '../types';
+import { resolveDatasetDirectoryInsideRoot } from './remoteCaptionSecurity';
+import {
+  remoteJson,
+  syncRemoteJob,
+  uploadDatasetArchiveToWorker,
+  withoutRemoteRedirects,
+} from './remoteClient';
+import { getDatasetsRoot } from './settings';
 
 export class RemoteCaptionDispatchError extends Error {
   status: number;
@@ -53,11 +57,7 @@ async function startRemoteWorkerCaptionJob(
       idempotencyKey: operationID,
     }),
   };
-  await remoteJson(
-    worker,
-    `/api/jobs/${encodeURIComponent(remoteJobID)}/start`,
-    withoutRemoteRedirects(startInit),
-  );
+  await remoteJson(worker, `/api/jobs/${encodeURIComponent(remoteJobID)}/start`, withoutRemoteRedirects(startInit));
   await remoteJson(worker, `/api/queue/${encodeURIComponent(gpuIds)}/start`, { method: 'POST' });
   const queue = await db.queues.findByGpuIds(gpuIds, worker.id);
   if (queue) {
@@ -72,9 +72,6 @@ export async function dispatchRemoteCaptionJob(options: {
   operationID?: string;
   jobConfig: any;
   worker: WorkerNodeRecord;
-  encrypted: boolean;
-  durableEncryptedDatasetKeys: boolean;
-  encryptedKeysForLaunch: EncryptedDatasetStartKey[];
 }) {
   const { job, worker, operationID } = options;
   const ownedUpdate = async (patch: Parameters<typeof db.jobs.update>[1]) => {
@@ -82,7 +79,9 @@ export async function dispatchRemoteCaptionJob(options: {
     if (!updated) throw new Error('Remote caption attempt ownership changed');
     return updated;
   };
-  const checkpoint = async (phase: string, data: Record<string, unknown> = {}) => { if (operationID) await checkpointOperation(operationID, phase, data); };
+  const checkpoint = async (phase: string, data: Record<string, unknown> = {}) => {
+    if (operationID) await checkpointOperation(operationID, phase, data);
+  };
   const prior = operationID ? await getOperation(operationID) : null;
   const captionInfo = findCaptionProcess(options.jobConfig);
   if (!captionInfo) {
@@ -102,14 +101,23 @@ export async function dispatchRemoteCaptionJob(options: {
       isOutsideDatasetsRoot ? 400 : 404,
     );
   }
-  if (options.encrypted) throw new RemoteCaptionDispatchError(DATASET_MIGRATION_MESSAGE, 410);
+  if (isObsoleteEncryptedDatasetFolder(realOriginalDatasetPath)) {
+    throw new RemoteCaptionDispatchError(
+      `${ENCRYPTED_DATASETS_REMOVED_CODE}: ${ENCRYPTED_DATASETS_REMOVED_MESSAGE}`,
+      410,
+    );
+  }
 
   let currentJobConfig = options.jobConfig;
   const now = new Date().toISOString();
 
   if (job.remote_job_id) {
     const state = currentJobConfig.config?.remote_caption;
-    if (prior?.checkpoint.captionStartRequested !== true && typeof state?.remoteDatasetPath === 'string' && state.remoteDatasetPath.trim()) {
+    if (
+      prior?.checkpoint.captionStartRequested !== true &&
+      typeof state?.remoteDatasetPath === 'string' &&
+      state.remoteDatasetPath.trim()
+    ) {
       const remoteJobName = remoteCaptionRemoteJobName(job);
       const remoteJobConfig = buildRemoteOllamaCaptionJobConfig(currentJobConfig, {
         remoteDatasetPath: state.remoteDatasetPath,
@@ -148,8 +156,6 @@ export async function dispatchRemoteCaptionJob(options: {
     job,
     worker,
     originalDatasetPath: realOriginalDatasetPath,
-    encrypted: options.encrypted,
-    durableEncryptedKeys: options.durableEncryptedDatasetKeys,
     captionExtension: captionInfo.captionExtension,
     recaption: captionInfo.recaption,
   });
@@ -163,16 +169,25 @@ export async function dispatchRemoteCaptionJob(options: {
   const exportRoot = path.join(datasetsRoot, '.aitk-remote-caption-bundles');
   const originalDatasetName = path.basename(realOriginalDatasetPath);
   const cachedZip = prior?.checkpoint.captionZip;
-  const zipPath = typeof cachedZip === 'string' ? cachedZip : path.join(exportRoot, datasetExportFileName(originalDatasetName));
+  const zipPath =
+    typeof cachedZip === 'string' ? cachedZip : path.join(exportRoot, datasetExportFileName(originalDatasetName));
 
   try {
-    if (!await fsp.stat(zipPath).then(stat => stat.isFile()).catch(() => false)) await createDatasetExportArchive(originalDatasetName, realOriginalDatasetPath, zipPath);
+    if (
+      !(await fsp
+        .stat(zipPath)
+        .then(stat => stat.isFile())
+        .catch(() => false))
+    ) {
+      await createDatasetExportArchive(originalDatasetName, realOriginalDatasetPath, zipPath);
+    }
     await checkpoint('caption-bundle-ready', { captionZip: zipPath });
     const importedDataset = await uploadDatasetArchiveToWorker(
       worker,
       zipPath,
       remoteCaptionDatasetName(job, originalDatasetName),
-      undefined, operationID ? `caption-${operationID}` : undefined,
+      undefined,
+      operationID ? `caption-${operationID}` : undefined,
     );
     const remoteJobName = remoteCaptionRemoteJobName(job);
     const remoteJobConfig = buildRemoteOllamaCaptionJobConfig(options.jobConfig, {
@@ -180,18 +195,23 @@ export async function dispatchRemoteCaptionJob(options: {
       remoteJobName,
     });
     // The imported dataset path is unique to this operation; recover a create whose response was lost.
-    const recovered = await remoteJson<Job | null>(worker, '/api/jobs?job_type=caption&job_ref=' + encodeURIComponent(importedDataset.path));
-    const remoteJob = recovered || await remoteJson<Job>(worker, '/api/jobs', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: remoteJobName,
-        worker_id: 'local',
-        gpu_ids: job.gpu_ids,
-        job_config: remoteJobConfig,
-        job_type: 'caption',
-        job_ref: importedDataset.path,
-      }),
-    });
+    const recovered = await remoteJson<Job | null>(
+      worker,
+      '/api/jobs?job_type=caption&job_ref=' + encodeURIComponent(importedDataset.path),
+    );
+    const remoteJob =
+      recovered ||
+      (await remoteJson<Job>(worker, '/api/jobs', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: remoteJobName,
+          worker_id: 'local',
+          gpu_ids: job.gpu_ids,
+          job_config: remoteJobConfig,
+          job_type: 'caption',
+          job_ref: importedDataset.path,
+        }),
+      }));
 
     await checkpoint('remote-job-identified', { remoteJobID: remoteJob.id });
     const runningConfig = setRemoteCaptionState(options.jobConfig, {
@@ -221,11 +241,10 @@ export async function dispatchRemoteCaptionJob(options: {
       lastError: message,
     });
     await ownedUpdate({
-        job_config: JSON.stringify(failedConfig),
-        remote_error: message,
-        remote_sync_at: new Date(),
-      })
-      .catch(() => undefined);
+      job_config: JSON.stringify(failedConfig),
+      remote_error: message,
+      remote_sync_at: new Date(),
+    }).catch(() => undefined);
     throw error;
   } finally {
     if (!operationID) await fsp.rm(zipPath, { force: true }).catch(() => undefined);

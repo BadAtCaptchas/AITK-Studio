@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { db } from './db';
 import type { Job } from '../types';
-import { isProcessRunning } from './jobProcess';
+import { isAttemptProcessAlive } from './jobProcess';
 import { deviceIds } from '../utils/jobIdentity';
 import { isAnyRemoteOllamaCaptionJob } from './secureRemoteCaptionJobs';
 
@@ -34,7 +34,11 @@ export async function claimJobMaintenance(
   status: 'editing' | 'deleting' | 'restarting',
   attemptID = randomUUID(),
 ): Promise<Job | null> {
-  if (!['queued', 'stopped', 'error', 'completed'].includes(job.status) || isProcessRunning(job.pid)) return null;
+  if (
+    !['queued', 'stopped', 'error', 'completed'].includes(job.status) ||
+    (await isAttemptProcessAlive(job.pid, job.process_started_at))
+  )
+    return null;
   const resource = await db.runtime.get(`operation-resource:job:${job.id}`);
   if (resource && typeof resource.value === 'string') {
     const operation = await db.runtime.get(`operation:${resource.value}`);
@@ -71,7 +75,8 @@ export async function reserveAttemptDevices(job: Job): Promise<boolean> {
       const owner = await db.jobs.findById(reservation.jobID);
       if (
         owner?.attempt_id === reservation.attemptID &&
-        (['starting', 'running', 'stopping'].includes(owner.status) || isProcessRunning(owner.pid))
+        (['starting', 'running', 'stopping'].includes(owner.status) ||
+          (await isAttemptProcessAlive(owner.pid, owner.process_started_at)))
       )
         live.push(reservation);
     }
@@ -98,7 +103,7 @@ export async function reserveAttemptDevices(job: Job): Promise<boolean> {
 
 export async function claimJobAttempt(job: Job): Promise<Job | null> {
   if (!['queued', 'stopped', 'error', 'completed'].includes(job.status)) return null;
-  if (isProcessRunning(job.pid)) return null;
+  if (await isAttemptProcessAlive(job.pid, job.process_started_at)) return null;
   const attemptID = randomUUID();
   await db.runtime.compareAndSwap(`attempt:${attemptID}`, null, {
     jobID: job.id,

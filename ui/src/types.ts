@@ -13,83 +13,13 @@ export interface Queue {
   is_running: boolean;
 }
 
-export type DatasetEncryptionKdf =
-  | {
-      type: 'PBKDF2-SHA256';
-      salt: string;
-      iterations: number;
-      keyLength: 32;
-    }
-  | {
-      type: 'KEYFILE-SHA256';
-      keyLength: 32;
-    }
-  | {
-      type: 'WEBAUTHN-PRF';
-      keyLength: 32;
-      rpId: string;
-      credentials: Array<{
-        id: string;
-        label?: string;
-        transports?: string[];
-        saltB64: string;
-        createdAt: string;
-        wrappedKey: {
-          algorithm: 'AES-256-GCM';
-          nonce: string;
-          data: string;
-        };
-      }>;
-      nativeUsb?: {
-        provider: 'ctap2-hmac-secret';
-        status: 'planned';
-      };
-    };
-
-export type EncryptedDatasetManifest = {
-  format: 'aitk-encrypted-dataset';
-  version: 1;
-  crypto: {
-    algorithm: 'AES-256-GCM';
-    kdf: DatasetEncryptionKdf;
-  };
-  catalog: {
-    nonce: string;
-    data: string;
-  };
-};
-
-export type EncryptedDatasetMediaKind = 'image' | 'video' | 'audio';
-
-export interface EncryptedDatasetItem {
-  id: string;
-  name: string;
-  extension: string;
-  mimeType: string;
-  mediaKind: EncryptedDatasetMediaKind;
-  objectPath: string;
-  size: number;
-  width?: number;
-  height?: number;
-  durationMs?: number;
-  captionObjectPath?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface EncryptedDatasetCatalog {
-  version: 1;
-  items: EncryptedDatasetItem[];
-  rootCaption?: string;
-}
-
 export interface DatasetSummary {
   name: string;
-  encrypted: boolean;
   itemCount?: number | null;
   captionedItemCount?: number | null;
   missingCaptionCount?: number | null;
   detectedCaptionExt?: string | null;
+  contentDigest?: string | null;
   source?: 'local' | 'remote';
   worker_id?: string;
   worker_name?: string;
@@ -98,15 +28,8 @@ export interface DatasetSummary {
   importSourcePath?: string | null;
 }
 
-export interface EncryptedDatasetStartKey {
-  datasetPath: string;
-  keyB64: string;
-}
-
 export interface JobStartRequest {
   idempotencyKey?: string;
-  encryptedDatasetKeys?: EncryptedDatasetStartKey[];
-  durableEncryptedDatasetKeys?: boolean;
   background?: boolean;
 }
 
@@ -430,7 +353,6 @@ export interface SaveConfig {
 export interface DatasetConfig {
   role?: 'training' | 'source_preservation';
   folder_path: string;
-  encrypted?: boolean;
   mask_path: string | null;
   mask_min_value: number;
   default_caption: string;

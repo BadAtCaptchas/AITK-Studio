@@ -3,8 +3,10 @@ import { Transform } from 'stream';
 
 const binaryUploadPaths = new Set([
   '/api/datasets/upload',
+  '/api/datasets/import-layered',
   '/api/img/upload',
   '/api/generate/loras/upload',
+  '/api/inference/assets',
   '/api/watermark/check',
   '/api/datasets/layer-caption',
   '/api/datasets/openrouter-layer-caption',
@@ -21,12 +23,16 @@ export function pipeCommandBody(request: IncomingMessage, response: ServerRespon
     .toLowerCase();
   const pathname = new URL(request.url || '/', 'http://localhost').pathname;
   const archive = pathname === '/api/jobs/import' || pathname === '/api/datasets/import-archive';
-  const binary = [
-    'application/octet-stream',
-    'application/zip',
-    'application/x-zip-compressed',
-    'multipart/form-data',
-  ].includes(contentType);
+  const binary =
+    [
+      'application/octet-stream',
+      'application/zip',
+      'application/x-zip-compressed',
+      'multipart/form-data',
+    ].includes(contentType) ||
+    contentType.startsWith('image/') ||
+    contentType.startsWith('video/') ||
+    contentType.startsWith('audio/');
   if (!pathname.startsWith('/api/') || (binary && binaryUploadPaths.has(pathname))) {
     request.pipe(upstream);
     return;

@@ -13,7 +13,7 @@ possible_extensions = ['.json', '.jsonc', '.yaml', '.yml']
 # Config files can be supplied by less-trusted sources (for example, imported
 # jobs).  Do not let them read arbitrary variables from the parent process:
 # that process may also contain bearer tokens, database credentials, or
-# encrypted-dataset keys.  Keep this list limited to non-secret path settings
+# transport session keys.  Keep this list limited to non-secret path settings
 # that are already part of the toolkit's public configuration surface.
 CONFIG_ENV_VAR_ALLOWLIST = frozenset({
     "AITK_COMFY_ROOT",

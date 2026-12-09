@@ -2,9 +2,27 @@
 
 import classNames from 'classnames';
 import { Button } from '@headlessui/react';
-import { CheckCircle2, ChevronDown, FileJson2, Loader2, Pipette, Save, SlidersHorizontal, Trash2, WandSparkles } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  FileJson2,
+  FilePlus2,
+  Loader2,
+  Pipette,
+  Save,
+  SlidersHorizontal,
+  Trash2,
+  WandSparkles,
+} from 'lucide-react';
 import { rectToBox, type IdeogramElementType, type NormalizedBox } from '@/utils/ideogramCaption';
-import { AUTO_BOX_PROVIDERS, BOX_COLORS, OLLAMA_VISION_MODELS, OPENROUTER_BOX_MODELS } from './constants';
+import {
+  AUTO_BOX_MODE_OPTIONS,
+  AUTO_BOX_PROVIDERS,
+  BOX_COLORS,
+  OLLAMA_VISION_MODELS,
+  OPENROUTER_BOX_MODELS,
+  type StudioAutoBoxMode,
+} from './constants';
 import { SegmentedButton } from './StudioControls';
 import type { BoxRect, CaptionStatus, CaptionTab, ImageSize } from './types';
 import { normalizeHexColor } from './utils';
@@ -20,6 +38,7 @@ export function ObjectDetailsPanel({
   autoBoxProvider,
   autoBoxProviderLabel,
   autoBoxModel,
+  autoBoxMode = 'redetect_unlocked',
   remoteWorkerId,
   remoteWorkerOptions,
   autoBoxRefine,
@@ -36,9 +55,12 @@ export function ObjectDetailsPanel({
   canCaptionSelectedLayer,
   layerCaptionDisabledReason,
   onConvertDatasetToJson,
+  onBootstrapIdeogram,
+  onCreateBlankIdeogram,
   onGenerateAutoBoxes,
   onAutoBoxProviderChange,
   onAutoBoxModelChange,
+  onAutoBoxModeChange,
   onRemoteWorkerChange,
   onAutoBoxRefineChange,
   onSelectedFieldChange,
@@ -59,6 +81,7 @@ export function ObjectDetailsPanel({
   autoBoxProvider: string;
   autoBoxProviderLabel: string;
   autoBoxModel: string;
+  autoBoxMode?: StudioAutoBoxMode;
   remoteWorkerId: string;
   remoteWorkerOptions: Array<{ value: string; label: string }>;
   autoBoxRefine: boolean;
@@ -75,9 +98,12 @@ export function ObjectDetailsPanel({
   canCaptionSelectedLayer: boolean;
   layerCaptionDisabledReason: string;
   onConvertDatasetToJson?: () => void;
+  onBootstrapIdeogram?: () => void;
+  onCreateBlankIdeogram?: () => void;
   onGenerateAutoBoxes: () => void;
   onAutoBoxProviderChange: (value: string) => void;
   onAutoBoxModelChange: (value: string) => void;
+  onAutoBoxModeChange?: (value: StudioAutoBoxMode) => void;
   onRemoteWorkerChange: (value: string) => void;
   onAutoBoxRefineChange: (value: boolean) => void;
   onSelectedFieldChange: (field: 'desc' | 'text', value: string) => void;
@@ -121,6 +147,22 @@ export function ObjectDetailsPanel({
                 Generate
               </button>
             </div>
+            {onAutoBoxModeChange ? (
+              <label className="block">
+                <span className="mb-1 block text-xs text-gray-500">Mode</span>
+                <select
+                  value={autoBoxMode}
+                  onChange={event => onAutoBoxModeChange(event.target.value as StudioAutoBoxMode)}
+                  className="h-9 w-full rounded-md border border-gray-800 bg-gray-900 px-2 text-sm text-gray-100 outline-none focus:border-brand-500"
+                >
+                  {AUTO_BOX_MODE_OPTIONS.map(option => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label>
                 <span className="mb-1 block text-xs text-gray-500">Provider</span>
@@ -211,8 +253,30 @@ export function ObjectDetailsPanel({
               JSON boxes unavailable
             </div>
             <p className="text-gray-400">
-              Box and text-region tools are enabled for Ideogram JSON captions. This item can still be captioned normally.
+              Box and text-region tools are enabled for Ideogram JSON captions. Bootstrap this image directly or convert
+              the dataset.
             </p>
+            {onBootstrapIdeogram ? (
+              <button
+                type="button"
+                disabled={isGeneratingBoxes}
+                onClick={onBootstrapIdeogram}
+                className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md border border-brand-500/50 bg-brand-500/20 text-sm font-medium text-brand-100 hover:bg-brand-500/30 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isGeneratingBoxes ? <Loader2 className="h-4 w-4 animate-spin" /> : <WandSparkles className="h-4 w-4" />}
+                Bootstrap Ideogram + Regions
+              </button>
+            ) : null}
+            {onCreateBlankIdeogram ? (
+              <button
+                type="button"
+                onClick={onCreateBlankIdeogram}
+                className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md border border-gray-700 bg-gray-900 text-sm font-medium text-gray-200 hover:bg-gray-800"
+              >
+                <FilePlus2 className="h-4 w-4" />
+                Create Blank Ideogram JSON
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={!canConvertDataset}

@@ -1,4 +1,5 @@
 import os
+import tempfile
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
@@ -148,8 +149,20 @@ class AdvancedPromptEmbeds:
                     f"Cannot save key {key!r}: expected list of length 1, got {len(value)}"
                 )
             data[key] = value[0]
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        save_file(data, path, metadata=metadata)
+        parent_dir = os.path.dirname(path) or "."
+        os.makedirs(parent_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".adv-embed-tmp-", suffix=".safetensors", dir=parent_dir)
+        os.close(fd)
+        try:
+            save_file(data, tmp_path, metadata=metadata)
+            os.replace(tmp_path, path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
 
     @classmethod
     def load(cls, path=None):

@@ -22,7 +22,7 @@ class MixedMediaContractTests(unittest.TestCase):
 
     def test_mixed_media_is_classified_per_item(self):
         source = _source("toolkit/data_transfer_object/data_loader.py")
-        self.assertIn("self.encrypted_item.mediaKind == \"video\"", source)
+        self.assertNotIn("encrypted_item", source)
         self.assertIn("os.path.splitext(self.path)[1].lower() in VIDEO_EXTENSIONS", source)
         self.assertIn("requested_num_frames = self.dataset_config.num_frames if self.is_video else 1", source)
         self.assertIn("snap_fixed_video_frame_count(", source)
@@ -36,20 +36,16 @@ class MixedMediaContractTests(unittest.TestCase):
         self.assertIn("if self.is_video:\n            self.load_and_process_video", mixins)
         self.assertIn("is_video = file_item.is_video", mixins)
 
-    def test_model_frame_snapper_covers_plain_and_encrypted_video(self):
+    def test_model_frame_snapper_covers_plain_video(self):
         base_model = _source("toolkit/models/base_model.py")
         mixins = _source("toolkit/dataloader_mixins.py")
-        encrypted = _source("toolkit/encrypted_dataset.py")
+        self.assertFalse((ROOT / "toolkit/encrypted_dataset.py").exists())
         self.assertIn("def get_frame_count_snapper(self):", base_model)
         self.assertIn("desired_num_frames = self.frame_count_snapper", mixins)
-        self.assertIn("selected_num_frames = frame_count_snapper", encrypted)
 
-    def test_silent_videos_are_probed_without_plaintext_sidecars(self):
+    def test_silent_videos_are_probed_directly(self):
         mixins = _source("toolkit/dataloader_mixins.py")
-        encrypted = _source("toolkit/encrypted_dataset.py")
         self.assertIn("len(audio_probe.streams.audio) > 0", mixins)
-        self.assertIn("def has_audio_stream", encrypted)
-        self.assertIn("av.open(io.BytesIO(data))", encrypted)
 
 
 class AudioTrainingContractTests(unittest.TestCase):

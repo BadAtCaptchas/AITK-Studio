@@ -422,7 +422,7 @@ test('watcher auto-caption writes generated text sidecar for imported images', a
     autoCaption: {
       enabled: true,
       provider: 'openrouter',
-      model: 'x-ai/grok-4.3',
+      model: 'x-ai/grok-4.7',
       outputFormat: 'text',
       prompt: 'caption it',
       maxNewTokens: 64,
@@ -473,7 +473,7 @@ test('watcher auto-caption status reports live pending progress', async () => {
     autoCaption: {
       enabled: true,
       provider: 'openrouter',
-      model: 'x-ai/grok-4.3',
+      model: 'x-ai/grok-4.7',
       outputFormat: 'text',
       prompt: 'caption it',
       maxNewTokens: 64,
@@ -526,7 +526,7 @@ test('watcher syncs ROOT_CAPTION.txt before auto-captioning imported images', as
     autoCaption: {
       enabled: true,
       provider: 'openrouter',
-      model: 'x-ai/grok-4.3',
+      model: 'x-ai/grok-4.7',
       outputFormat: 'text',
       prompt: 'caption it',
       maxNewTokens: 64,
@@ -558,7 +558,7 @@ test('watcher auto-caption failure keeps media uncaptioned and records status', 
     autoCaption: {
       enabled: true,
       provider: 'openrouter',
-      model: 'x-ai/grok-4.3',
+      model: 'x-ai/grok-4.7',
       outputFormat: 'text',
       prompt: 'caption it',
       maxNewTokens: 64,

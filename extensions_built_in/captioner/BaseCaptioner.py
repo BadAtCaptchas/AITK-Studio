@@ -7,6 +7,7 @@ import importlib.util
 import json
 import math
 import os
+import tempfile
 from typing import Literal, Optional
 import threading
 import time
@@ -20,8 +21,8 @@ from jobs.process import BaseExtensionProcess
 import tqdm
 
 from toolkit.exceptions import JobStopRequested
-from toolkit.encrypted_dataset import EncryptedDatasetReader, is_encrypted_dataset_path
 from toolkit.image_io import open_static_image
+from toolkit.paths import ENCRYPTED_DATASETS_REMOVED_MESSAGE, is_obsolete_encrypted_dataset_path
 from toolkit.ideogram_caption import (
     MAX_ELEMENT_PALETTE,
     MAX_IMAGE_PALETTE,
@@ -142,13 +143,13 @@ IDEOGRAM_JSON_SCHEMA = {
                 "aesthetics": {"type": "string"},
                 "lighting": {"type": "string"},
                 "photo": {
-                    "type": "string",
-                    "description": "Photographic qualities. Use this instead of art_style for photographs.",
+                    "type": ["string", "null"],
+                    "description": "Photographic qualities. Set to a string for photographs, or null for non-photographs.",
                 },
                 "medium": {"type": "string"},
                 "art_style": {
-                    "type": "string",
-                    "description": "Artistic style. Use this instead of photo for non-photographs.",
+                    "type": ["string", "null"],
+                    "description": "Artistic style. Set to a string for non-photographs, or null for photographs.",
                 },
                 "color_palette": {
                     "type": "array",
@@ -156,7 +157,14 @@ IDEOGRAM_JSON_SCHEMA = {
                     "maxItems": 16,
                 },
             },
-            "required": ["aesthetics", "lighting", "medium", "color_palette"],
+            "required": [
+                "aesthetics",
+                "lighting",
+                "photo",
+                "medium",
+                "art_style",
+                "color_palette",
+            ],
         },
         "compositional_deconstruction": {
             "type": "object",
@@ -180,7 +188,7 @@ IDEOGRAM_JSON_SCHEMA = {
                                 "minItems": 4,
                                 "maxItems": 4,
                             },
-                            "text": {"type": "string"},
+                            "text": {"type": ["string", "null"]},
                             "desc": {"type": "string"},
                             "color_palette": {
                                 "type": "array",
@@ -188,7 +196,13 @@ IDEOGRAM_JSON_SCHEMA = {
                                 "maxItems": 5,
                             },
                         },
-                        "required": ["type", "desc"],
+                        "required": [
+                            "type",
+                            "bbox",
+                            "text",
+                            "desc",
+                            "color_palette",
+                        ],
                     },
                 },
             },
@@ -457,18 +471,17 @@ class BaseCaptioner(BaseExtensionProcess):
             self.is_stopping = False
             # Create a thread pool for database operations
             self.thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-            # Track all async tasks
+            # Track all async tasks and executor futures across loops
             self._async_tasks = []
+            self._db_futures = []
             # Initialize the status
             self._run_async_operation(self._update_status("running", "Starting"))
             self._stop_watcher_started = False
             # self.start_stop_watcher(interval_sec=2.0)
 
         self.caption_config = self.caption_config_class(**self.get_conf("caption", {}))
-        self.encrypted_reader = None
-        self.encrypted_items_by_path = {}
-        if os.path.isdir(self.caption_config.path_to_caption) and is_encrypted_dataset_path(self.caption_config.path_to_caption):
-            raise ValueError("ENCRYPTED_DATASET_MIGRATION_REQUIRED: Decrypt this dataset to a plain copy before captioning")
+        if self.caption_config.path_to_caption and is_obsolete_encrypted_dataset_path(self.caption_config.path_to_caption):
+            raise ValueError(ENCRYPTED_DATASETS_REMOVED_MESSAGE)
         self.model = None
         self.lora_stack = None
         self.processor = None
@@ -534,6 +547,9 @@ class BaseCaptioner(BaseExtensionProcess):
                     continue
                 self.save_caption_for_file(file_path, file_caption)
                 self.caption_success_count += 1
+                self.step_num = getattr(self, "step_num", 0) + 1
+                if getattr(self, "is_ui_captioner", False):
+                    self._publish_step()
             except FatalCaptionError as e:
                 self.caption_failure_count += 1
                 last_error_message = str(e)
@@ -558,10 +574,7 @@ class BaseCaptioner(BaseExtensionProcess):
             )
 
     def load_pil_image(self, file_path: str, max_res: Optional[int] = None) -> Image:
-        if self.encrypted_reader is not None:
-            image = self.encrypted_reader.open_image(self.encrypted_items_by_path[file_path]).convert("RGB")
-        else:
-            image = open_static_image(file_path, mode="RGB")
+        image = open_static_image(file_path, mode="RGB")
         if max_res is not None:
             max_pixels = max_res * max_res
             image_pixels = image.width * image.height
@@ -574,16 +587,23 @@ class BaseCaptioner(BaseExtensionProcess):
 
     def save_caption_for_file(self, file_path: str, caption: str):
         caption = sanitize_caption_text(caption).strip()
-        if self.encrypted_reader is not None:
-            self.encrypted_reader.save_caption(self.encrypted_items_by_path[file_path], caption)
-            return
         filename_no_ext = os.path.splitext(file_path)[0]
         caption_file_path = f"{filename_no_ext}.{self.caption_config.caption_extension}"
-        # delete it if it already exists
-        if os.path.exists(caption_file_path):
-            os.remove(caption_file_path)
-        with open(caption_file_path, "w", encoding="utf-8") as f:
-            f.write(caption)
+        parent_dir = os.path.dirname(caption_file_path) or "."
+        os.makedirs(parent_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".caption-tmp-", suffix=".tmp", dir=parent_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(caption)
+                f.flush()
+            os.replace(tmp_path, caption_file_path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
         self.delete_source_caption_for_file(file_path, caption_file_path)
 
     def get_caption_for_file(self, file_path: str) -> str:
@@ -596,17 +616,6 @@ class BaseCaptioner(BaseExtensionProcess):
         }
 
     def get_source_caption_for_file(self, file_path: str) -> str:
-        if self.encrypted_reader is not None:
-            try:
-                return sanitize_caption_text(
-                    self.encrypted_reader.get_caption(
-                        self.encrypted_items_by_path[file_path]
-                    )
-                    or ""
-                ).strip()
-            except Exception:
-                return ""
-
         source_ext = self.caption_config.source_caption_extension
         if not source_ext:
             return ""
@@ -622,12 +631,7 @@ class BaseCaptioner(BaseExtensionProcess):
     def resolve_prompt(self, prompt, file_path):
         from toolkit.caption_prompt import expand_caption_tokens
 
-        reader = None
-        if self.encrypted_reader is not None:
-            # Encrypted datasets expose one approved caption, never sibling paths.
-            reader = lambda extension: (self.get_source_caption_for_file(file_path)
-                if extension == self.caption_config.source_caption_extension else '')
-        return expand_caption_tokens(prompt, file_path, caption_reader=reader)
+        return expand_caption_tokens(prompt, file_path)
 
     def build_caption_prompt(self, file_path: str) -> str:
         if not self.is_ideogram_json_output():
@@ -649,6 +653,12 @@ class BaseCaptioner(BaseExtensionProcess):
                     f"{prompt}\n\nExisting caption to preserve and refine:\n"
                     f"{source_caption}"
                 )
+        elif "{existing_caption}" in prompt:
+            prompt = re.sub(
+                r"(?:\r?\n)*[^\r\n]*\{existing_caption\}[^\r\n]*",
+                "",
+                prompt,
+            ).strip()
         return prompt
 
     def normalize_caption_output(
@@ -671,6 +681,16 @@ class BaseCaptioner(BaseExtensionProcess):
     ) -> Optional[str]:
         if not self.is_ideogram_json_output():
             return None
+
+        if bool(getattr(self.caption_config, "recaption", False)):
+            source_ext = _normalize_caption_extension(
+                getattr(self.caption_config, "source_caption_extension", None), "txt"
+            )
+            target_ext = _normalize_caption_extension(
+                getattr(self.caption_config, "caption_extension", None), "json"
+            )
+            if source_ext == target_ext:
+                return None
 
         source_caption = self.get_source_caption_for_file(file_path)
         if not source_caption:
@@ -929,7 +949,11 @@ class BaseCaptioner(BaseExtensionProcess):
                 return bbox
             values.append(number)
 
-        if has_unit_scale_hint and all(0 <= value <= 1 for value in values):
+        if (
+            has_unit_scale_hint
+            and all(0 <= value <= 1 for value in values)
+            and any(0 < value < 1 for value in values)
+        ):
             values = [value * 1000 for value in values]
         elif BaseCaptioner._looks_like_pixel_bbox(values, image_size):
             width, height = image_size
@@ -940,7 +964,12 @@ class BaseCaptioner(BaseExtensionProcess):
                 (values[3] / width) * 1000,
             ]
 
-        return [int(round(value)) for value in values]
+        clamped = [max(0, min(1000, int(round(value)))) for value in values]
+        ymin = min(clamped[0], clamped[2])
+        xmin = min(clamped[1], clamped[3])
+        ymax = max(clamped[0], clamped[2])
+        xmax = max(clamped[1], clamped[3])
+        return [ymin, xmin, ymax, xmax]
 
     @staticmethod
     def _looks_like_pixel_bbox(
@@ -1034,35 +1063,7 @@ class BaseCaptioner(BaseExtensionProcess):
         print(status)
         self.update_status("running", status)
 
-    def encrypted_item_has_output_caption(self, item) -> bool:
-        if not item.captionObjectPath:
-            return False
-        if not self.is_ideogram_json_output():
-            return True
-
-        try:
-            source_caption = (self.encrypted_reader.get_caption(item) or "").strip()
-            if not source_caption:
-                return False
-            parsed = self._parse_json_caption(source_caption)
-            warnings = self._ideogram_caption_verifier().verify(parsed)
-            return not warnings
-        except Exception:
-            return False
-
     def find_files(self):
-        if self.encrypted_reader is not None:
-            items = self.encrypted_reader.list_items(extensions=self.caption_config.extensions)
-            if not self.caption_config.recaption:
-                items = [
-                    item
-                    for item in items
-                    if not self.encrypted_item_has_output_caption(item)
-                ]
-            self.encrypted_items_by_path = {self.encrypted_reader.virtual_path(item): item for item in items}
-            self.file_paths = sorted(self.encrypted_items_by_path.keys())
-            print(f"Found {len(self.file_paths)} encrypted files to caption")
-            return
         # recursivly find all the files in the path_to_caption with the specified extensions and save the paths to self.file_paths
         for root, dirs, files in os.walk(self.caption_config.path_to_caption):
             # skip _controls and hidden dirs (.thumbs, .tmp)
@@ -1170,35 +1171,11 @@ class BaseCaptioner(BaseExtensionProcess):
         return count
 
     def load_video_frames_for_caption(self, file_path: str, fps: float):
-        if self.encrypted_reader is None:
-            from transformers.video_utils import load_video
-            frames = load_video(file_path, fps=fps)
-            return frames[0] if isinstance(frames, tuple) else frames
-        import io
-        import av
-        import numpy as np
-        item = self.encrypted_items_by_path[file_path]
-        source = io.BytesIO(self.encrypted_reader.decrypt_object_bytes(item.objectPath))
-        frames = []
-        with av.open(source) as container:
-            stream = container.streams.video[0]
-            source_fps = float(stream.average_rate or stream.base_rate or fps)
-            next_time = 0.0
-            for index, frame in enumerate(container.decode(stream)):
-                timestamp = frame.time if frame.time is not None else index / source_fps
-                if timestamp + 1e-6 < next_time:
-                    continue
-                if len(frames) >= 4096:
-                    raise ValueError("Video exceeds the captioner's 4096-frame limit")
-                frames.append(frame.to_ndarray(format="rgb24"))
-                next_time = timestamp + 1.0 / fps
-        if not frames:
-            raise ValueError("Video contains no decodable frames")
-        return np.stack(frames)
+        from transformers.video_utils import load_video
+        frames = load_video(file_path, fps=fps)
+        return frames[0] if isinstance(frames, tuple) else frames
 
     def load_audio_tensor_for_caption(self, file_path: str):
-        if self.encrypted_reader is not None:
-            return self.encrypted_reader.load_audio_waveform(self.encrypted_items_by_path[file_path])
         return torchaudio.load(file_path)
 
     def start_stop_watcher(self, interval_sec: float = 5.0):
@@ -1239,33 +1216,43 @@ class BaseCaptioner(BaseExtensionProcess):
                     print("****************************************************")
                     print("    Stop signal received; terminating process.      ")
                     print("****************************************************")
-                    os.kill(os.getpid(), signal.SIGINT)
+                    if hasattr(signal, "raise_signal"):
+                        signal.raise_signal(signal.SIGINT)
+                    else:
+                        os.kill(os.getpid(), signal.SIGINT)
                 time.sleep(interval_sec)
             except Exception:
                 time.sleep(interval_sec)
 
     def _run_async_operation(self, coro):
-        """Helper method to run an async coroutine and track the task."""
+        """Helper method to run an async coroutine and track pending DB futures safely across threads/loops."""
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
+            is_running = True
         except RuntimeError:
-            # No event loop exists, create a new one
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+            is_running = False
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_closed():
+                    raise RuntimeError("Event loop is closed")
+            except RuntimeError:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
 
-        # Create a task and track it
-        if loop.is_running():
-            task = asyncio.run_coroutine_threadsafe(coro, loop)
-            self._async_tasks.append(asyncio.wrap_future(task))
-        else:
+        if is_running:
             task = loop.create_task(coro)
             self._async_tasks.append(task)
+        else:
+            task = loop.create_task(coro)
             loop.run_until_complete(task)
 
     async def _execute_db_operation(self, operation_func):
-        """Execute a database operation in a separate thread with retry on lock."""
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(self.thread_pool, operation_func)
+        """Execute a database operation in the dedicated DB executor."""
+        fut = self.thread_pool.submit(operation_func)
+        db_futures = getattr(self, "_db_futures", None)
+        if isinstance(db_futures, list):
+            self._db_futures = [f for f in db_futures if not f.done()] + [fut]
+        return await asyncio.wrap_future(fut)
 
     def should_stop(self):
         if not self.is_ui_captioner:
@@ -1338,14 +1325,25 @@ class BaseCaptioner(BaseExtensionProcess):
                 self.ui_job_store.close()
 
     async def wait_for_all_async(self):
-        """Wait for all tracked async operations to complete."""
+        """Wait for all tracked async and executor DB operations to complete safely across loops."""
+        db_futures = list(getattr(self, "_db_futures", None) or [])
+        if db_futures:
+            concurrent.futures.wait(db_futures)
+            if hasattr(self, "_db_futures"):
+                self._db_futures.clear()
+
         if not self._async_tasks:
             return
 
         try:
-            await asyncio.gather(*self._async_tasks)
-        except Exception as e:
+            running_loop = asyncio.get_running_loop()
+            same_loop_tasks = [
+                t for t in self._async_tasks
+                if not t.done() and getattr(t, "get_loop", lambda: None)() is running_loop
+            ]
+            if same_loop_tasks:
+                await asyncio.gather(*same_loop_tasks, return_exceptions=True)
+        except Exception:
             pass
         finally:
-            # Clear the task list after completion
             self._async_tasks.clear()

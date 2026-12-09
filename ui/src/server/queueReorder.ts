@@ -22,6 +22,7 @@ type QueueReorderDeps = {
   findJobById: (jobID: string) => Promise<Job | null>;
   updateJob: (jobID: string, data: { queue_position: number }) => Promise<Job>;
   listQueuedJobs: (queueID: string, workerID: string) => Promise<Job[]>;
+  listActiveJobs?: (queueID: string, workerID: string) => Promise<Job[]>;
   withQueueTransition: <T>(queueID: string, workerID: string, work: () => Promise<T>) => Promise<T>;
   getRemoteWorker: typeof getRemoteWorker;
   remoteJson: typeof remoteJson;
@@ -33,6 +34,14 @@ const defaultDeps: QueueReorderDeps = {
   updateJob: (jobID, data) => db.jobs.update(jobID, data),
   listQueuedJobs: (queueID, workerID) =>
     db.jobs.list({ gpu_ids: queueID, worker_id: workerID, status: 'queued', order: 'queue_asc' }),
+  listActiveJobs: async (queueID, workerID) => {
+    const groups = await Promise.all(
+      (['starting', 'running', 'stopping'] as const).map(status =>
+        db.jobs.list({ gpu_ids: queueID, worker_id: workerID, status }),
+      ),
+    );
+    return groups.flat();
+  },
   withQueueTransition: (queueID, workerID, work) =>
     isLocalWorker(workerID)
       ? withLocalQueueTransition(queueID, work)
@@ -131,6 +140,16 @@ export async function reorderQueueJobs(
         }
       }
       const jobs = await loadQueuedJobs(queueID, workerID, jobIDs, deps);
+      const activeJobs = deps.listActiveJobs ? await deps.listActiveJobs(queueID, workerID) : [];
+      const activeMaxPosition = activeJobs.reduce(
+        (maxPos, job) =>
+          typeof job.queue_position === 'number' && Number.isFinite(job.queue_position) && job.queue_position > maxPos
+            ? job.queue_position
+            : maxPos,
+        0,
+      );
+      const basePosition =
+        activeMaxPosition > 0 ? Math.ceil(activeMaxPosition / QUEUE_POSITION_STEP) * QUEUE_POSITION_STEP : 0;
 
       if (!deps.isLocalWorker(workerID)) {
         const remoteIDs = new Map(
@@ -170,7 +189,9 @@ export async function reorderQueueJobs(
       // Both DB adapters support individual writes. Await every outstanding write even
       // after failure so another transition cannot start while this operation still writes.
       const results = await Promise.allSettled(
-        jobIDs.map((jobID, index) => deps.updateJob(jobID, { queue_position: (index + 1) * QUEUE_POSITION_STEP })),
+        jobIDs.map((jobID, index) =>
+          deps.updateJob(jobID, { queue_position: basePosition + (index + 1) * QUEUE_POSITION_STEP }),
+        ),
       );
       const failure = results.find(result => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;

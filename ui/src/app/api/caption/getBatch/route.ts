@@ -1,7 +1,7 @@
 import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
 import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 import path from 'path';
-import { findEncryptedDatasetRoot } from '@/server/encryptedDatasets';
+import { findObsoleteEncryptedDatasetRoot } from '@/server/plainDatasets';
 import { getRemoteWorker, remoteJson } from '@/server/remoteClient';
 import { readCaptionSidecarAsync } from '@/server/captionFiles';
 import { parseRemoteDatasetAssetRef } from '@/utils/remoteDatasetRefs';
@@ -55,7 +55,7 @@ async function postCommand(request: Request) {
       const isAllowed =
         relativeFilePath !== '' && !relativeFilePath.startsWith('..') && !path.isAbsolute(relativeFilePath);
       if (!isAllowed) return;
-      if (findEncryptedDatasetRoot(resolvedFilePath, allowedRoot)) return;
+      if (findObsoleteEncryptedDatasetRoot(resolvedFilePath, allowedRoot)) return;
 
       try {
         captions[imgPath] = await readCaptionSidecarAsync(resolvedFilePath);

@@ -129,7 +129,7 @@ class MingTrainerTests(unittest.TestCase):
                 DatasetConfig(type='layered_image', folder_path=str(encrypted), cache_text_embeddings=True),
                 DatasetConfig(folder_path=str(root / 'plain'), encrypted=True, cache_text_embeddings=True),
             ):
-                with self.assertRaisesRegex(ValueError, 'ENCRYPTED_DATASET_MIGRATION_REQUIRED'):
+                with self.assertRaisesRegex(ValueError, 'ENCRYPTED_DATASETS_REMOVED'):
                     validate_plain_training_datasets([private, plain])
                 self.assertTrue(private.cache_text_embeddings)
                 self.assertTrue(plain.cache_text_embeddings)

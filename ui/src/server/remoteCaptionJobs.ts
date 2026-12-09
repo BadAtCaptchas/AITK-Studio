@@ -20,8 +20,7 @@ export type RemoteCaptionState = {
   remoteWorkerName?: string;
   remoteDatasetName?: string;
   remoteDatasetPath?: string;
-  encrypted: boolean;
-  durableEncryptedKeys: boolean;
+  encrypted?: boolean;
   captionExtension: string;
   recaption: boolean;
   dispatchedAt?: string;
@@ -134,8 +133,6 @@ export function buildInitialRemoteCaptionState(options: {
   job: Job;
   worker: { id: string; name?: string };
   originalDatasetPath: string;
-  encrypted: boolean;
-  durableEncryptedKeys: boolean;
   captionExtension: string;
   recaption: boolean;
 }): RemoteCaptionState {
@@ -146,8 +143,6 @@ export function buildInitialRemoteCaptionState(options: {
     originalDatasetName: path.basename(options.originalDatasetPath),
     remoteWorkerId: options.worker.id,
     remoteWorkerName: options.worker.name,
-    encrypted: options.encrypted,
-    durableEncryptedKeys: options.durableEncryptedKeys,
     captionExtension: options.captionExtension,
     recaption: options.recaption,
     dispatchedAt: new Date().toISOString(),

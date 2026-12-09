@@ -9,6 +9,7 @@ const {
   collectCaptionJsonSchemaWarnings,
   formatCaptionJsonDraft,
   getCaptionJsonElementLineRanges,
+  normalizeCaptionJsonDraft,
   validateCaptionJsonDraft,
 } = require('../dist/src/utils/captionJsonWorkspace.js');
 
@@ -174,4 +175,55 @@ test('supports a flat elements array while preserving canonical schema warnings'
     analysis.warnings.some(warning => warning.code === 'missing-compositional-deconstruction'),
     true,
   );
+});
+
+test('IDEO-09: CaptionVerifier parity catches branch conflicts, key order, palette errors, and normalizeCaptionJsonDraft repairs them', () => {
+  const unnormalized = JSON.stringify(
+    {
+      aspect_ratio: '1:1',
+      style_description: {
+        medium: 'Graphic Design',
+        photo: 'bold vector artwork',
+        art_style: 'flat vector',
+        aesthetics: 'clean',
+        lighting: 'flat',
+        color_palette: ['#aabbcc', 'not-a-color'],
+      },
+      high_level_description: 'A poster that possibly appears to show a mascot.',
+      compositional_deconstruction: {
+        elements: [
+          {
+            desc: 'Mascot',
+            bbox: [900, 100, 200, 1200],
+            type: 'obj',
+            text: '',
+          },
+        ],
+        background: 'Solid cream backdrop.',
+      },
+    },
+    null,
+    2,
+  );
+
+  const analysis = analyzeCaptionJsonDraft(unnormalized);
+  assert.equal(analysis.validity, 'valid');
+  const codes = new Set(analysis.warnings.map(w => w.code));
+  assert.equal(codes.has('unknown-key'), true);
+  assert.equal(codes.has('key-order-mismatch'), true);
+  assert.equal(codes.has('style-branch-conflict'), true);
+  assert.equal(codes.has('non-canonical-medium'), true);
+  assert.equal(codes.has('invalid-color-palette'), true);
+  assert.equal(codes.has('invalid-element-bbox'), true);
+  assert.equal(codes.has('quality-lint'), true);
+
+  const normalized = normalizeCaptionJsonDraft(unnormalized);
+  assert.equal(normalized.ok, true);
+  if (!normalized.ok) return;
+  const repairedAnalysis = analyzeCaptionJsonDraft(normalized.value);
+  assert.equal(repairedAnalysis.validity, 'valid');
+  const repairedSchemaCodes = new Set(
+    repairedAnalysis.warnings.filter(w => w.code !== 'quality-lint').map(w => w.code),
+  );
+  assert.equal(repairedSchemaCodes.size, 0);
 });

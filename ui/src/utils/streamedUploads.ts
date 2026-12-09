@@ -8,6 +8,7 @@ export async function uploadLoraFile(
   options: {
     triggerWords?: string;
     workerID?: string;
+    signal?: AbortSignal;
     onUploadProgress?: (event: AxiosProgressEvent) => void;
   } = {},
 ) {
@@ -20,6 +21,7 @@ export async function uploadLoraFile(
         ? { 'X-AITK-Trigger-Words': encodedHeaderValue(options.triggerWords.trim()) }
         : {}),
     },
+    signal: options.signal,
     onUploadProgress: options.onUploadProgress,
     timeout: 0,
   });
@@ -28,6 +30,7 @@ export async function uploadTemporaryMediaFile(
   file: File,
   options:
     | {
+        signal?: AbortSignal;
         onUploadProgress?: (event: AxiosProgressEvent) => void;
       }
     | ((event: AxiosProgressEvent) => void) = {},
@@ -38,6 +41,7 @@ export async function uploadTemporaryMediaFile(
       'Content-Type': 'application/octet-stream',
       'X-AITK-File-Name': encodedHeaderValue(file.name),
     },
+    signal: normalizedOptions.signal,
     onUploadProgress: normalizedOptions.onUploadProgress,
     timeout: 0,
   });
@@ -52,7 +56,7 @@ export async function uploadDatasetFile(
     relativePath?: string;
     sourceFolderPath?: string;
     failIfDatasetExists?: boolean;
-    encryptedObjectPath?: string;
+    signal?: AbortSignal;
     onUploadProgress?: (event: AxiosProgressEvent) => void;
   },
 ) {
@@ -70,10 +74,8 @@ export async function uploadDatasetFile(
       ...(options.relativePath ? { 'X-AITK-Relative-Path': encodedHeaderValue(options.relativePath) } : {}),
       ...(options.sourceFolderPath ? { 'X-AITK-Source-Folder': encodedHeaderValue(options.sourceFolderPath) } : {}),
       ...(options.failIfDatasetExists ? { 'X-AITK-Fail-If-Dataset-Exists': '1' } : {}),
-      ...(options.encryptedObjectPath
-        ? { 'X-AITK-Encrypted-Object-Path': encodedHeaderValue(options.encryptedObjectPath) }
-        : {}),
     },
+    signal: options.signal,
     onUploadProgress: options.onUploadProgress,
     timeout: 0,
   });

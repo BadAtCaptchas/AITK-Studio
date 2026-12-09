@@ -1,7 +1,9 @@
-import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
-import { deleteDatasetFolder, DatasetDeleteError } from '@/server/datasetDelete';
-import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
+import { DatasetDeleteError, deleteDatasetFolder } from '@/server/datasetDelete';
 import { resolveDatasetScope } from '@/server/datasetScope';
+import { deleteDatasetWatchersForDataset } from '@/server/datasetWatchers';
+import { getRemoteWorker, isLocalWorker, remoteJson } from '@/server/remoteClient';
+import { deleteSecureCaptionSystemPrompt } from '@/server/secureCaptionSettings';
+import { assertGlobalPayload } from '@/utils/obsoleteWorkspaceGuard';
 
 export async function POST(request: Request) {
   try {
@@ -21,6 +23,10 @@ export async function POST(request: Request) {
 
     const { datasetsRoot: datasetsPath } = await resolveDatasetScope();
     const result = await deleteDatasetFolder(datasetsPath, name);
+    await Promise.all([
+      deleteDatasetWatchersForDataset(result.deletedName),
+      deleteSecureCaptionSystemPrompt(result.deletedName),
+    ]);
     return Response.json({ success: result.success });
   } catch (error: any) {
     const status =

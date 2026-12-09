@@ -42,13 +42,12 @@ export function nextHomeAction(jobs: Job[], datasets: DatasetSummary[]): HomeAct
     };
   const datasetHref = `/datasets/${encodeURIComponent(dataset.name)}${dataset.worker_id && dataset.worker_id !== 'local' ? `?worker_id=${encodeURIComponent(dataset.worker_id)}` : ''}`;
   const missing = dataset.missingCaptionCount;
-  const needsReview = dataset.encrypted || missing == null || missing > 0 || dataset.itemCount === 0;
+  const needsReview = missing == null || missing > 0 || dataset.itemCount === 0;
   return {
     stage: needsReview ? 'prepare' : 'train',
     title: dataset.name,
-    description: dataset.encrypted
-      ? 'Unlock this dataset to review its media and captions.'
-      : missing == null
+    description:
+      missing == null
         ? 'Open this dataset to check its contents. Caption counts are unavailable.'
         : missing > 0
           ? 'Review the remaining captions. Caption coverage describes completeness, not quality.'

@@ -20,7 +20,6 @@ import {
   Layers,
   List,
   Loader2,
-  LockKeyhole,
   MinusCircle,
   Pencil,
   Plus,
@@ -52,8 +51,6 @@ type DatasetExplorerView = 'details' | 'icons';
 type DatasetExplorerRow = {
   dataset: DatasetSummary;
   name: string;
-  encrypted: boolean;
-  unlocked: boolean;
   source: 'local' | 'remote';
   worker: string;
   captions: string;
@@ -104,8 +101,7 @@ function datasetRowKey(dataset: DatasetSummary) {
 function datasetWorkerID(dataset: DatasetSummary) {
   return dataset.worker_id || 'local';
 }
-function captionStatusSearchText(dataset: DatasetSummary, unlocked = false) {
-  if (dataset.encrypted) return unlocked ? 'captions unlocked encrypted' : 'captions locked encrypted';
+function captionStatusSearchText(dataset: DatasetSummary) {
   if (typeof dataset.itemCount !== 'number' || typeof dataset.missingCaptionCount !== 'number') {
     return 'captions not scanned unknown';
   }
@@ -113,7 +109,7 @@ function captionStatusSearchText(dataset: DatasetSummary, unlocked = false) {
   if (dataset.missingCaptionCount > 0) return `${dataset.missingCaptionCount} missing captions`;
   return 'captions complete captioned';
 }
-function CaptionStatusBadge({ dataset, unlocked = false }: { dataset: DatasetSummary; unlocked?: boolean }) {
+function CaptionStatusBadge({ dataset }: { dataset: DatasetSummary }) {
   const itemCount = typeof dataset.itemCount === 'number' ? dataset.itemCount : null;
   const missingCount = typeof dataset.missingCaptionCount === 'number' ? dataset.missingCaptionCount : null;
   const captionedCount =
@@ -122,28 +118,6 @@ function CaptionStatusBadge({ dataset, unlocked = false }: { dataset: DatasetSum
       : itemCount !== null && missingCount !== null
         ? Math.max(itemCount - missingCount, 0)
         : null;
-  if (dataset.encrypted && unlocked) {
-    return (
-      <span
-        className="inline-flex w-fit items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-100"
-        title="This encrypted dataset is unlocked in the current browser session"
-      >
-        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300" />
-        Unlocked
-      </span>
-    );
-  }
-  if (dataset.encrypted) {
-    return (
-      <span
-        className="inline-flex w-fit items-center gap-1.5 rounded-md border border-gray-700 bg-gray-900 px-2 py-0.5 text-xs font-medium text-gray-300"
-        title="Caption counts are encrypted until the dataset is unlocked"
-      >
-        <LockKeyhole className="h-3.5 w-3.5 text-gray-400" />
-        Locked
-      </span>
-    );
-  }
   if (itemCount === null || missingCount === null || captionedCount === null) {
     return (
       <span
@@ -228,7 +202,6 @@ type HfDatasetPreview = {
   samples: Array<Record<string, unknown>>;
 };
 type HfCaptionMode = 'auto' | 'none' | 'column';
-type BulkUnlockStatus = 'loading' | 'locked' | 'unlocking' | 'unlocked' | 'error';
 function cleanClientDatasetName(name: string) {
   return name
     .trim()
@@ -390,32 +363,27 @@ export default function Datasets() {
     writeStoredDatasetView(view);
   }, []);
   // Transform datasets array into rows with objects
-  const tableRows: DatasetExplorerRow[] = datasets.map(dataset => {
-    const unlocked = false;
-    return {
-      dataset,
-      name: dataset.name,
-      encrypted: dataset.encrypted,
-      unlocked,
-      source: dataset.source === 'remote' ? 'remote' : 'local',
-      worker: dataset.worker_name || 'Local',
-      captions: captionStatusSearchText(dataset, unlocked),
-      ref: datasetRowKey(dataset),
-      worker_id: datasetWorkerID(dataset),
-    };
-  });
+  const tableRows: DatasetExplorerRow[] = datasets.map(dataset => ({
+    dataset,
+    name: dataset.name,
+    source: dataset.source === 'remote' ? 'remote' : 'local',
+    worker: dataset.worker_name || 'Local',
+    captions: captionStatusSearchText(dataset),
+    ref: datasetRowKey(dataset),
+    worker_id: datasetWorkerID(dataset),
+  }));
   const filteredTableRows = useMemo(() => {
     const query = datasetFilter.trim().toLowerCase();
     if (!query) return tableRows;
     return tableRows.filter(row =>
-      [row.name, row.source, row.worker, row.encrypted ? 'encrypted' : 'plain', row.captions]
+      [row.name, row.source, row.worker, 'plain', row.captions]
         .filter(Boolean)
         .some(value => `${value}`.toLowerCase().includes(query)),
     );
   }, [datasetFilter, tableRows]);
   useEffect(() => {
     filteredTableRows
-      .filter(row => !row.encrypted && !datasetPreviewRequestsRef.current.has(row.ref))
+      .filter(row => !datasetPreviewRequestsRef.current.has(row.ref))
       .slice(0, 80)
       .forEach(row => {
         datasetPreviewRequestsRef.current.add(row.ref);
@@ -448,8 +416,7 @@ export default function Datasets() {
     [selectedDatasets],
   );
   const selectedWorkerID = selectedWorkerIDs.length === 1 ? selectedWorkerIDs[0] : null;
-  const canCombineSelection =
-    selectedDatasets.length >= 2 && selectedWorkerID !== null && selectedDatasets.every(dataset => !dataset.encrypted);
+  const canCombineSelection = selectedDatasets.length >= 2 && selectedWorkerID !== null;
   const combineWorkerID = combineSources.length > 0 ? datasetWorkerID(combineSources[0]) : 'local';
   const folderImportGroups = useMemo(() => {
     const groups = new Map<string, FolderImportEntry[]>();
@@ -503,11 +470,6 @@ export default function Datasets() {
       return;
     }
     const sources = selectedDatasets;
-    if (sources.some(source => source.encrypted)) {
-      reportWorkflowError('Decrypt legacy datasets before combining.');
-      return;
-    }
-    const encrypted = sources.some(source => source.encrypted);
     setCombineSources(sources);
     setCombineOutputName(`${sources[0].name}_combined`);
     setIsCombineModalOpen(true);
@@ -878,14 +840,12 @@ export default function Datasets() {
     row.source === 'remote'
       ? `/datasets/${encodeURIComponent(row.name)}?worker_id=${encodeURIComponent(row.worker_id)}`
       : `/datasets/${encodeURIComponent(row.name)}`;
-  const datasetMediaLabel = (dataset: DatasetSummary, unlocked = false) => {
-    if (dataset.encrypted) return unlocked ? 'Unlocked' : 'Locked';
+  const datasetMediaLabel = (dataset: DatasetSummary) => {
     if (typeof dataset.itemCount !== 'number') return 'Not scanned';
     if (dataset.itemCount === 0) return 'No media';
     return `${dataset.itemCount} media item${dataset.itemCount === 1 ? '' : 's'}`;
   };
-  const datasetCaptionLabel = (dataset: DatasetSummary, unlocked = false) => {
-    if (dataset.encrypted) return unlocked ? 'Captions unlocked' : 'Captions locked';
+  const datasetCaptionLabel = (dataset: DatasetSummary) => {
     if (typeof dataset.itemCount !== 'number' || typeof dataset.missingCaptionCount !== 'number') return 'Not scanned';
     if (dataset.itemCount === 0) return 'No captions';
     if (dataset.missingCaptionCount > 0) {
@@ -908,7 +868,7 @@ export default function Datasets() {
   );
   const renderDatasetActions = (row: DatasetExplorerRow, compact = false) => (
     <div className="flex min-w-0 flex-wrap justify-end gap-1">
-      {row.source === 'remote' && !row.encrypted && (
+      {row.source === 'remote' && (
         <button
           type="button"
           className={`inline-flex items-center justify-center rounded-sm text-gray-300 transition-colors hover:bg-brand-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-50 ${compact ? 'h-7 w-7' : 'h-8 w-8'}`}
@@ -920,7 +880,7 @@ export default function Datasets() {
           {importingRef === row.ref ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
         </button>
       )}
-      {row.source === 'local' && !row.encrypted && (
+      {row.source === 'local' && (
         <DatasetWatchFoldersButton
           datasetName={row.name}
           workerID={row.worker_id}
@@ -934,13 +894,9 @@ export default function Datasets() {
       )}
       <Link
         className="operator-button max-w-full whitespace-normal text-center text-xs"
-        href={
-          row.encrypted
-            ? `/datasets/${encodeURIComponent(row.name)}?worker_id=${encodeURIComponent(row.worker_id)}`
-            : `/jobs/new?dataset=${encodeURIComponent(row.dataset.ref || row.dataset.path || row.name)}`
-        }
+        href={`/jobs/new?dataset=${encodeURIComponent(row.dataset.ref || row.dataset.path || row.name)}`}
       >
-        {row.encrypted ? 'Decrypt to plain dataset' : 'Train'}
+        Train
       </Link>
       <button
         type="button"
@@ -975,16 +931,8 @@ export default function Datasets() {
     </span>
   );
   const renderTypeBadge = (row: DatasetExplorerRow) => (
-    <span
-      className={`inline-flex items-center rounded-sm border px-2 py-0.5 text-xs font-medium ${
-        row.encrypted
-          ? row.unlocked
-            ? 'border-emerald-700/70 bg-emerald-500/10 text-emerald-800 dark:bg-emerald-950/35 dark:text-emerald-200'
-            : 'border-brand-700/70 bg-brand-950/35 text-brand-200'
-          : 'border-gray-700 bg-gray-900/80 text-gray-300'
-      }`}
-    >
-      {row.encrypted ? 'Legacy encrypted' : 'Plain'}
+    <span className="inline-flex items-center rounded-sm border border-gray-700 bg-gray-900/80 px-2 py-0.5 text-xs font-medium text-gray-300">
+      {row.dataset.detectedCaptionExt ? `.${row.dataset.detectedCaptionExt}` : 'Plain'}
     </span>
   );
   const renderBrowserState = () => {
@@ -1065,8 +1013,6 @@ export default function Datasets() {
                       >
                         <DatasetFolderIcon
                           size="sm"
-                          encrypted={row.encrypted}
-                          unlocked={row.unlocked}
                           remote={row.source === 'remote'}
                           previewSrc={datasetPreviewUrls[row.ref]}
                         />
@@ -1074,11 +1020,11 @@ export default function Datasets() {
                       </Link>
                     </div>
                     <div className="px-3 py-2 text-xs text-gray-400">
-                      {datasetMediaLabel(row.dataset, row.unlocked)}
+                      {datasetMediaLabel(row.dataset)}
                     </div>
                     <div className="px-3 py-2">
                       <div className="flex min-w-0 flex-col gap-1.5">
-                        <CaptionStatusBadge dataset={row.dataset} unlocked={row.unlocked} />
+                        <CaptionStatusBadge dataset={row.dataset} />
                         <DatasetWatcherProgressBadge progress={autoCaptionProgressByDataset[row.name]} />
                       </div>
                     </div>
@@ -1103,8 +1049,6 @@ export default function Datasets() {
                 <Link href={datasetHref(row)} className="flex min-w-0 flex-1 items-center gap-3 text-gray-100">
                   <DatasetFolderIcon
                     size="sm"
-                    encrypted={row.encrypted}
-                    unlocked={row.unlocked}
                     remote={row.source === 'remote'}
                     previewSrc={datasetPreviewUrls[row.ref]}
                   />
@@ -1114,7 +1058,7 @@ export default function Datasets() {
               <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
                 <div>
                   <dt className="text-gray-500">Items</dt>
-                  <dd className="mt-1 text-gray-300">{datasetMediaLabel(row.dataset, row.unlocked)}</dd>
+                  <dd className="mt-1 text-gray-300">{datasetMediaLabel(row.dataset)}</dd>
                 </div>
                 <div>
                   <dt className="text-gray-500">Source</dt>
@@ -1127,7 +1071,7 @@ export default function Datasets() {
                 <div>
                   <dt className="text-gray-500">Captions</dt>
                   <dd className="mt-1 flex min-w-0 flex-col items-start gap-1.5">
-                    <CaptionStatusBadge dataset={row.dataset} unlocked={row.unlocked} />
+                    <CaptionStatusBadge dataset={row.dataset} />
                     <DatasetWatcherProgressBadge progress={autoCaptionProgressByDataset[row.name]} />
                   </dd>
                 </div>
@@ -1162,8 +1106,6 @@ export default function Datasets() {
               <Link href={datasetHref(row)} className="mt-2 flex min-w-0 flex-col items-center gap-2 text-center">
                 <DatasetFolderIcon
                   size="lg"
-                  encrypted={row.encrypted}
-                  unlocked={row.unlocked}
                   remote={row.source === 'remote'}
                   previewSrc={datasetPreviewUrls[row.ref]}
                 />
@@ -1176,10 +1118,10 @@ export default function Datasets() {
                 {renderTypeBadge(row)}
               </div>
               <div className="mt-2 text-center text-xs text-gray-500">
-                {datasetMediaLabel(row.dataset, row.unlocked)}
+                {datasetMediaLabel(row.dataset)}
               </div>
               <div className="mt-1 truncate text-center text-xs text-gray-500">
-                {datasetCaptionLabel(row.dataset, row.unlocked)}
+                {datasetCaptionLabel(row.dataset)}
               </div>
               <DatasetWatcherProgressBadge progress={autoCaptionProgressByDataset[row.name]} className="mx-auto mt-2" />
             </div>
@@ -1785,7 +1727,6 @@ export default function Datasets() {
                   className="rounded-md border border-gray-700 bg-gray-950 px-2 py-1 text-sm text-gray-200"
                 >
                   {source.name}
-                  {source.encrypted ? <span className="ml-1 text-brand-300">(encrypted)</span> : null}
                 </span>
               ))}
             </div>

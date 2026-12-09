@@ -165,6 +165,7 @@ def prefetch_reference(value, token):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
+    parser.add_argument("--output-json", default=None)
     args = parser.parse_args()
 
     payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
@@ -191,7 +192,11 @@ def main():
         result["handledValues"].append(value)
         result["downloads"].append(download)
 
-    print(json.dumps(result))
+    serialized = json.dumps(result)
+    if args.output_json:
+        Path(args.output_json).write_text(serialized, encoding="utf-8")
+    else:
+        print(serialized)
 
 
 if __name__ == "__main__":

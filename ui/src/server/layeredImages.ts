@@ -9,6 +9,7 @@ import {
 } from '../domain/layeredImages';
 import sharp from 'sharp';
 import { invalidateDatasetListingForPath } from './datasetListing';
+import { isNonSymlinkDescendantOfRoot } from './datasetMutationPaths';
 import { isObsoleteEncryptedDatasetFolder } from './plainDatasets';
 import { isPathInside, resolveDatasetDirectoryInsideRoot } from './remoteCaptionSecurity';
 
@@ -96,12 +97,32 @@ export async function findLayeredImageForPath(
   filePath: string,
   datasetsRoot: string,
 ): Promise<{ root: string; manifest: LayeredImageManifest } | null> {
-  const relative = path.relative(path.resolve(datasetsRoot), path.resolve(filePath));
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-  const requestedRoot = path.join(datasetsRoot, relative.split(path.sep)[0]);
+  const resolvedDatasetsRoot = path.resolve(datasetsRoot);
+  const resolvedFile = path.resolve(filePath);
+  let baseRoot = resolvedDatasetsRoot;
+  let targetFile = resolvedFile;
+  let relative = path.relative(baseRoot, targetFile);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    const canonicalDatasetsRoot = await fsp.realpath(resolvedDatasetsRoot).catch(() => null);
+    if (
+      !canonicalDatasetsRoot ||
+      !(await isNonSymlinkDescendantOfRoot(resolvedDatasetsRoot, canonicalDatasetsRoot, resolvedFile))
+    ) {
+      return null;
+    }
+    const fileStat = await fsp.lstat(resolvedFile).catch(() => null);
+    if (!fileStat || fileStat.isSymbolicLink()) return null;
+    const canonicalFile = await fsp.realpath(resolvedFile).catch(() => null);
+    if (!canonicalFile) return null;
+    baseRoot = canonicalDatasetsRoot;
+    targetFile = canonicalFile;
+    relative = path.relative(baseRoot, targetFile);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  }
+  const requestedRoot = path.join(baseRoot, relative.split(path.sep)[0]);
   if (!fs.existsSync(path.join(requestedRoot, '.layers'))) return null;
-  const root = await resolveDatasetDirectoryInsideRoot(requestedRoot, datasetsRoot);
-  const canonicalFile = await safeLayeredFile(root, path.relative(requestedRoot, path.resolve(filePath)));
+  const root = await resolveDatasetDirectoryInsideRoot(requestedRoot, baseRoot);
+  const canonicalFile = await safeLayeredFile(root, path.relative(requestedRoot, targetFile));
   // realpath preserves filesystem identity; path.relative also respects Windows
   // case insensitivity without conflating distinct files on Linux.
   const group = (await listLayeredImages(root)).find(

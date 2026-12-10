@@ -318,16 +318,18 @@ export async function performPlainDatasetCaptionBulkAction(
   if (!fs.existsSync(datasetFolder) || !fs.statSync(datasetFolder).isDirectory()) {
     throw new DatasetCaptionBulkError('Dataset not found', 404);
   }
-  const canonicalDatasetFolder = (await resolveDatasetMutationPath(datasetsRoot, datasetFolder)).canonicalPath;
+  const resolvedDatasetRoot = await resolveDatasetMutationPath(datasetsRoot, datasetFolder);
+  const canonicalDatasetsRoot = resolvedDatasetRoot.canonicalRoot;
+  const canonicalDatasetFolder = resolvedDatasetRoot.canonicalPath;
   if (isObsoleteEncryptedDatasetFolder(canonicalDatasetFolder)) {
     throw new DatasetCaptionBulkError(ENCRYPTED_DATASETS_REMOVED_MESSAGE, 410);
   }
 
-  const mediaItems = await resolveMediaPaths(datasetsRoot, datasetFolder, request.imgPaths);
+  const mediaItems = await resolveMediaPaths(canonicalDatasetsRoot, datasetFolder, request.imgPaths);
   const matched = await matchedMedia(mediaItems, terms, request.matchMode);
 
   if (request.action === 'delete') {
-    const deleted = await performDelete(matched, datasetsRoot);
+    const deleted = await performDelete(matched, canonicalDatasetsRoot);
     return {
       action: request.action,
       found: matched.length,
@@ -338,7 +340,7 @@ export async function performPlainDatasetCaptionBulkAction(
   }
 
   if (request.action === 'move') {
-    const moved = await performMove(datasetsRoot, canonicalDatasetFolder, request, matched);
+    const moved = await performMove(canonicalDatasetsRoot, canonicalDatasetFolder, request, matched);
     return {
       action: request.action,
       found: matched.length,

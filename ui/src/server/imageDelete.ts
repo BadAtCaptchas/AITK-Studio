@@ -8,7 +8,11 @@ import {
 } from './captionFiles';
 import { DATASET_MEDIA_EXTENSIONS } from './datasetImages';
 import { invalidateDatasetListingForPath } from './datasetListing';
-import { DatasetMutationPathError, resolveDatasetMutationPath } from './datasetMutationPaths';
+import {
+  DatasetMutationPathError,
+  isNonSymlinkDescendantOfRootSync,
+  resolveDatasetMutationPath,
+} from './datasetMutationPaths';
 import { deleteLayeredImageForPath } from './layeredImages';
 import { ENCRYPTED_DATASETS_REMOVED_MESSAGE, findObsoleteEncryptedDatasetRoot } from './plainDatasets';
 import { deleteSampleLayers } from './sampleLayers';
@@ -96,8 +100,11 @@ function validateLexicalDeleteTarget(
 
   const resolvedDatasetsRoot = path.resolve(datasetsRoot);
   const resolvedTrainingRoot = path.resolve(trainingRoot);
-  const inDatasetsLexical = isPathInside(resolvedDatasetsRoot, normalized);
-  const inTrainingLexical = !inDatasetsLexical && isPathInside(resolvedTrainingRoot, normalized);
+  const inDatasetsLexical =
+    isPathInside(resolvedDatasetsRoot, normalized) || isNonSymlinkDescendantOfRootSync(resolvedDatasetsRoot, normalized);
+  const inTrainingLexical =
+    !inDatasetsLexical &&
+    (isPathInside(resolvedTrainingRoot, normalized) || isNonSymlinkDescendantOfRootSync(resolvedTrainingRoot, normalized));
 
   if (!inDatasetsLexical && !inTrainingLexical) {
     throw new ImageDeleteError('Invalid image path');
@@ -176,7 +183,7 @@ export async function deletePlainImagePaths(
         continue;
       }
       const deletedGroup =
-        item.scope === 'dataset' ? await deleteLayeredImageForPath(resolved.canonicalPath, datasetsRoot) : false;
+        item.scope === 'dataset' ? await deleteLayeredImageForPath(resolved.canonicalPath, resolved.canonicalRoot) : false;
       if (!deletedGroup) {
         await deleteSampleLayers(resolved.canonicalPath);
         await deleteSampleMetadata(resolved.canonicalPath);

@@ -139,3 +139,21 @@ test('remote bulk helpers decode signed refs and map result paths back to client
   assert.equal(mapped.updatedCaptions[ref], 'updated caption');
   assert.deepEqual(mapped.removedPaths, [ref]);
 });
+
+test('bulk actions succeed when datasetsRoot or imgPaths use canonical vs short Windows temp paths', async () => {
+  const { root, dataset } = await makeDataset({
+    'a.jpg': 'image',
+    'a.txt': 'cat dog',
+  });
+  const canonicalRoot = await fs.realpath(root);
+  const result = await performPlainDatasetCaptionBulkAction(root, {
+    datasetName: 'source',
+    action: 'remove_words',
+    imgPaths: [path.join(canonicalRoot, 'source', 'a.jpg')],
+    query: 'cat',
+    matchMode: 'whole-word',
+  });
+  assert.equal(result.found, 1);
+  assert.equal(result.affected, 1);
+  assert.equal(await fs.readFile(path.join(dataset, 'a.txt'), 'utf8'), 'dog');
+});

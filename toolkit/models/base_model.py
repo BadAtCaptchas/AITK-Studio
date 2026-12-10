@@ -1851,8 +1851,9 @@ class BaseModel:
         if role == "transformer":
             if mc.quantize:
                 qtype = mc.qtype
-                if mc.accuracy_recovery_adapter and "|" not in (qtype or ""):
-                    qtype = f"{qtype}|{mc.accuracy_recovery_adapter}"
+                accuracy_adapter = getattr(mc, "accuracy_recovery_adapter", None)
+                if accuracy_adapter and "|" not in (qtype or ""):
+                    qtype = f"{qtype}|{accuracy_adapter}"
             if mc.layer_offloading:
                 offload = mc.layer_offloading_transformer_percent
         elif role == "te":
@@ -1874,7 +1875,7 @@ class BaseModel:
             device=device,
             quantize_device=self.device_torch,
             base_model=self,
-            use_comfy_weights=mc.model_kwargs.get("use_comfy_weights", True),
+            use_comfy_weights=(getattr(mc, "model_kwargs", None) or {}).get("use_comfy_weights", True),
         )
 
     def convert_lora_weights_before_save(self, state_dict):

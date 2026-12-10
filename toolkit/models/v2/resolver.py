@@ -187,11 +187,11 @@ def resolve_comfy_file(
     roots = [MODELS_PATH] + [r for r in (extra_roots or []) if os.path.isdir(r)]
     for root in roots:
         for rel in (rel_path, filename):
-            candidate = os.path.join(root, rel)
+            candidate = os.path.normpath(os.path.join(root, rel))
             if os.path.exists(candidate):
                 return candidate
     for root in roots:
-        found = find_file_recursive(os.path.join(root, category), filename)
+        found = find_file_recursive(os.path.normpath(os.path.join(root, category)), filename)
         if found is not None:
             return found
 

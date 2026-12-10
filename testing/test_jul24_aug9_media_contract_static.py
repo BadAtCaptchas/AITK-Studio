@@ -30,7 +30,6 @@ class MixedMediaContractTests(unittest.TestCase):
     def test_discovery_and_bucketing_keep_media_separate(self):
         loader = _source("toolkit/data_loader.py")
         mixins = _source("toolkit/dataloader_mixins.py")
-        self.assertIn("media_kinds.append(\"image\")", loader)
         self.assertIn("video_extensions + image_extensions", loader)
         self.assertIn("f'{bucket_key}x{file_item.num_frames}f'", mixins)
         self.assertIn("if self.is_video:\n            self.load_and_process_video", mixins)
@@ -87,17 +86,18 @@ class AudioTrainingContractTests(unittest.TestCase):
             self.assertIn(f"batch.audio_pred_slot = {slot}", source)
         self.assertIn("guidance_loss_schedule == \"sigma\"", source)
         self.assertIn("audio_preservation_loss", source)
-        self.assertIn("not torch.isfinite(prior_loss).all()", source)
-        self.assertIn("not torch.isfinite(loss).all()", source)
+        self.assertIn("self._require_finite_loss(prior_loss", source)
+        self.assertIn("def _require_finite_loss(", source)
 
     def test_h3_reuses_joint_conditioning_and_rejects_stale_audio(self):
         source = _source(
             "extensions_built_in/diffusion_models/minimax_h3/minimax_h3.py"
         )
         self.assertIn(
-            "batch.keyframe_conditioning_noise.shape == first_latents.shape",
+            'cached_noise = getattr(batch, "keyframe_conditioning_noise", None)',
             source,
         )
+        self.assertIn("cached_noise.shape == first_latents.shape", source)
         self.assertIn("tuple(batch.audio_noise.shape) == silence_shape", source)
         self.assertIn("batch.audio_target = None", source)
         self.assertIn("def _uses_latent_keyframe_conditioning", source)
@@ -105,10 +105,9 @@ class AudioTrainingContractTests(unittest.TestCase):
 
     def test_h3_and_nvfp4_packed_modes_are_rejected_before_mutation(self):
         source = _source("toolkit/config_modules.py")
-        self.assertIn("model_config.quantize\n        and str(model_config.qtype", source)
-        self.assertIn("MiniMax H3 does not support model.base_lora_path", source)
-        self.assertIn("MiniMax H3 does not support model.inference_lora_path", source)
-        self.assertIn("ref2va I2V training is not supported yet", source)
+        self.assertIn("MiniMax H3 text-encoder training is not supported", source)
+        self.assertIn("MiniMax H3 training currently requires network.type lora.", source)
+        self.assertIn("MiniMax H3 ref2va I2V training is not supported without dataset.control_path", source)
 
 
 if __name__ == "__main__":

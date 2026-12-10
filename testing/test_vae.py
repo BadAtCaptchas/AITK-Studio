@@ -126,5 +126,23 @@ def main():
     print(f"Average LPIPS: {avg_lpips}")
 
 
+import tempfile
+import unittest
+
+
+class VaeMetricsHelperTest(unittest.TestCase):
+    def test_paramiter_count_and_load_images(self):
+        layer = torch.nn.Conv2d(3, 4, kernel_size=1, bias=True)
+        self.assertEqual(paramiter_count(layer), 3 * 4 + 4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            Image.new("RGB", (16, 16), (10, 20, 30)).save(os.path.join(tmpdir, "a.png"))
+            Image.new("RGB", (16, 16), (40, 50, 60)).save(os.path.join(tmpdir, "b.jpg"))
+            with open(os.path.join(tmpdir, "a.txt"), "w", encoding="utf-8") as handle:
+                handle.write("caption")
+            loaded = sorted(os.path.basename(p) for p in load_images(tmpdir))
+            self.assertEqual(loaded, ["a.png", "b.jpg"])
+
+
 if __name__ == "__main__":
     main()

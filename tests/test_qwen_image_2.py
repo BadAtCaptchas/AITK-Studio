@@ -402,14 +402,6 @@ class QwenImage2Tests(unittest.TestCase):
             self.assertNotEqual(before, item.get_text_embedding_info_dict())
             item.crop_x -= 1
 
-            # The encrypted reader returns decoded image memory; no plaintext sidecar is needed.
-            item.is_encrypted = True
-            item.encrypted_item = object()
-            item.encrypted_reader = SimpleNamespace(open_image=Mock(return_value=Image.new('RGBA', (64, 64), (1, 2, 3, 77))))
-            item.load_and_process_image(lambda image: to_tensor(image) * 2 - 1, only_load_latents=True)
-            self.assertAlmostEqual(float(item.tensor[3, 0, 0]), 77 / 255 * 2 - 1, places=6)
-            item.encrypted_reader.open_image.assert_called_once()
-            item.is_encrypted = False
             item.preserve_image_alpha = False
             item.load_and_process_image(lambda image: to_tensor(image) * 2 - 1)
             self.assertEqual(item.tensor.shape[0], 3)

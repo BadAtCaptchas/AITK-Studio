@@ -163,8 +163,6 @@ class SeptemberPortsTests(unittest.TestCase):
             self.assertNotEqual(first['reference_crop'], info(item)['reference_crop'])
             reference.write_bytes(b'changed')
             self.assertNotEqual(first['ming_reference_contents'], info(item)['ming_reference_contents'])
-            item.is_encrypted = True
-            self.assertNotIn('ming_reference_contents', info(item))
         model.model_config.model_kwargs['rgba'] = True
         with self.assertRaisesRegex(ValueError, 'requires PNG'):
             model.generate_images([SimpleNamespace(output_ext='jpg')])

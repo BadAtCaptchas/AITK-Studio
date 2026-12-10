@@ -39,11 +39,11 @@ from toolkit.config_modules import ComfyConfig, GenerateImageConfig, SampleConfi
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 GENERATE_PROCESS_PATH = PROJECT_ROOT / 'jobs' / 'process' / 'GenerateProcess.py'
-GENERATE_PAGE_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'generate' / 'page.tsx'
+GENERATE_PAGE_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'generate' / 'GeneratePageContent.tsx'
 SETTINGS_API_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'api' / 'settings' / 'route.ts'
 SETTINGS_HOOK_PATH = PROJECT_ROOT / 'ui' / 'src' / 'hooks' / 'useSettings.tsx'
 SETTINGS_PAGE_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'settings' / 'page.tsx'
-NEW_JOB_PAGE_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'jobs' / 'new' / 'page.tsx'
+NEW_JOB_PAGE_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'jobs' / 'new' / 'TrainingFormContent.tsx'
 SIMPLE_JOB_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'jobs' / 'new' / 'SimpleJob.tsx'
 JOBS_API_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'api' / 'jobs' / 'route.ts'
 COMFY_PROGRESS_ROUTE_PATH = PROJECT_ROOT / 'ui' / 'src' / 'app' / 'api' / 'jobs' / '[jobID]' / 'comfy-install-progress' / 'route.ts'
@@ -286,8 +286,8 @@ class ComfyUiOptInTest(unittest.TestCase):
         self.assertIn("backend: 'native' as const", generate_page)
         self.assertIn('label="Install Managed ComfyUI"', generate_page)
         self.assertIn('comfy.managed_install = comfyAutoInstall || comfyManagedInstall', generate_page)
-        self.assertIn('label="Install Managed ComfyUI"', simple_job)
-        self.assertIn("'config.process[0].sample.comfy.managed_install'", simple_job)
+        self.assertIn("{ value: 'native', label: 'Native' }", simple_job)
+        self.assertIn('comfyAutoInstall = false', simple_job)
 
     def test_settings_persist_comfy_auto_install_and_apply_to_jobs(self):
         settings_api = SETTINGS_API_PATH.read_text(encoding='utf-8')
@@ -305,7 +305,8 @@ class ComfyUiOptInTest(unittest.TestCase):
         self.assertIn('comfyAutoInstall || comfyManagedInstall', generate_page)
         self.assertIn('applyComfyAutoInstallSetting', new_job_page)
         self.assertIn("generationConfig.comfy.managed_install = true", new_job_page)
-        self.assertIn('disabled={comfyAutoInstall}', simple_job)
+        self.assertIn("comfyAutoInstall={settings.COMFY_AUTO_INSTALL === 'true'}", new_job_page)
+        self.assertIn('comfyAutoInstall?: boolean;', simple_job)
 
     def test_comfy_install_progress_is_visible_in_job_ui(self):
         jobs_api = JOBS_API_PATH.read_text(encoding='utf-8')
@@ -324,7 +325,7 @@ class ComfyUiOptInTest(unittest.TestCase):
         self.assertIn('withComfyInstallProgress', jobs_api)
         self.assertIn('getComfyInstallProgress', route)
         self.assertIn("COMFY_INSTALL_PROGRESS_FILE = '.comfy_install_progress.json'", server)
-        self.assertIn('/comfy-install-progress', hook)
+        self.assertIn('comfy-install-progress', hook)
         self.assertIn('ComfyInstallProgressBand', component)
         self.assertIn('ComfyInstallProgressBand', overview)
         self.assertIn('ComfyInstallProgressInline', jobs_table)
@@ -337,7 +338,7 @@ class ComfyUiOptInTest(unittest.TestCase):
         script = COMFY_INSTALL_SCRIPT_PATH.read_text(encoding='utf-8')
 
         self.assertIn('/api/comfy/install', settings_page)
-        self.assertIn('Download / Install Now', settings_page)
+        self.assertIn('Install / repair ComfyUI', settings_page)
         self.assertIn('ComfyInstallProgressBand', settings_page)
         self.assertIn('startComfyManagedInstall', route)
         self.assertIn('install_comfy.py', server)

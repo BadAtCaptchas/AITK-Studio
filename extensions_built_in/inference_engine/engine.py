@@ -865,7 +865,9 @@ def _list_outputs(folder: str, include_text: bool = False) -> List[str]:
     return [
         p
         for p in glob.glob(os.path.join(folder, "*"))
-        if os.path.isfile(p) and not os.path.basename(p).startswith(".")
+        if os.path.isfile(p)
+        and not os.path.basename(p).startswith(".")
+        and not p.endswith((".metadata.json", ".layers.json"))
         and (include_text or not p.endswith(".txt"))
     ]
 

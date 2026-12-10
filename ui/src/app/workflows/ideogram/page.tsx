@@ -3037,7 +3037,7 @@ export default function IdeogramWorkflowBuilderPage() {
                     </pre>
                   </details>
                   <section className="rounded-md border border-gray-800 bg-gray-950 p-3">
-                    <h2 className="mb-2 text-sm font-semibold text-gray-100">Elements ({state.elements.length})</h2>
+                    <h2 className="mb-2 text-sm font-semibold text-gray-100">Elements</h2>
                     <div className="divide-y divide-gray-900">
                       {state.elements.map((element, index) => {
                         const hidden = hiddenElementIndexes.has(index);

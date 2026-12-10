@@ -19,7 +19,7 @@ HIDREAM_MOE_PATH = (
 )
 HIDREAM_ATTENTION_PATH = HIDREAM_MOE_PATH.with_name("attention.py")
 HIDREAM_EXAMPLE_PATH = PROJECT_ROOT / "config" / "examples" / "train_lora_hidream_48.yaml"
-UI_OPTIONS_PATH = PROJECT_ROOT / "ui" / "src" / "app" / "jobs" / "new" / "options.ts"
+UI_OPTIONS_PATH = PROJECT_ROOT / "ui" / "src" / "domain" / "modelOptions.ts"
 
 
 def load_moe_namespace():

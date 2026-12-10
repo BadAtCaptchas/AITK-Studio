@@ -889,14 +889,14 @@ test('library and utility workspaces retain usable controls in both themes and r
                 await page.getByRole('button', { name: 'Details', exact: true }).click();
               }
               expect(
-                await page.getByRole('link', { name: 'Decrypt to plain dataset', exact: true }).evaluate(element => {
+                await page.getByRole('button', { name: 'Import data', exact: true }).evaluate(element => {
                   const bounds = element.getBoundingClientRect();
                   const parent = element.parentElement!.getBoundingClientRect();
                   return bounds.left >= parent.left - 1 && bounds.right <= parent.right + 1;
                 }),
               ).toBe(true);
               expect(
-                await page.getByRole('link', { name: 'Decrypt to plain dataset', exact: true }).evaluate(element => {
+                await page.getByRole('button', { name: 'Import data', exact: true }).evaluate(element => {
                   const actions = Array.from(element.parentElement!.children).map(
                     child => child.getBoundingClientRect().top,
                   );

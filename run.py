@@ -22,15 +22,15 @@ if "SEED" in os.environ:
         print(f"Invalid SEED value: {os.environ['SEED']}. SEED must be an integer.")
 
 sys.path.insert(0, os.getcwd())
+from aitk_telemetry import configure_telemetry_environment
+
+configure_telemetry_environment()
+
 from toolkit.attempt_process import register_attempt_process
 
 register_attempt_process()
 # must come before ANY torch or fastai imports
 # import toolkit.cuda_malloc
-
-from aitk_telemetry import configure_telemetry_environment
-
-configure_telemetry_environment()
 
 from toolkit.network_policy import install_offline_network_guard
 from toolkit.hf_download_progress import install_hf_download_progress
@@ -110,13 +110,15 @@ def mark_process_stopping(process, status=None, info=None):
 def _report_fallback_ui_status(status: str, info: str):
     if not accelerator.is_main_process:
         return
-    job_id = (os.environ.get("AITK_JOB_ID") or "").strip()
+    import os as _os
+
+    job_id = (_os.environ.get("AITK_JOB_ID") or "").strip()
     if not job_id:
         return
     try:
         from toolkit.ui_database import UIJobStore
 
-        sqlite_db_path = os.environ.get("AITK_SQLITE_PATH", "./aitk_db.db")
+        sqlite_db_path = _os.environ.get("AITK_SQLITE_PATH", "./aitk_db.db")
         store = UIJobStore(job_id, sqlite_db_path)
         try:
             store.update_status(status, info)

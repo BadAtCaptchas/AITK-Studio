@@ -10,9 +10,9 @@ REGISTRY_PATH = (
     PROJECT_ROOT / "extensions_built_in" / "diffusion_models" / "__init__.py"
 )
 UI_OPTIONS_PATH = (
-    PROJECT_ROOT / "ui" / "src" / "app" / "jobs" / "new" / "options.ts"
+    PROJECT_ROOT / "ui" / "src" / "domain" / "modelOptions.ts"
 )
-README_PATH = PROJECT_ROOT / "README.md"
+SUPPORTED_MODELS_DOC_PATH = PROJECT_ROOT / "docs" / "supported-models.md"
 CONFIG_PATH = PROJECT_ROOT / "toolkit" / "config_modules.py"
 
 
@@ -24,13 +24,10 @@ class MageFlowStaticSupportTest(unittest.TestCase):
             compile(path.read_text(encoding="utf-8"), str(path), "exec")
 
     def test_optional_registry_contains_both_architectures(self):
-        registry = REGISTRY_PATH.read_text(encoding="utf-8")
+        from toolkit.model_registry import BY_ARCH
 
-        self.assertIn("MageFlowModel, MageFlowEditModel = _optional_models(", registry)
-        self.assertIn('("MageFlowModel", "mageflow")', registry)
-        self.assertIn('("MageFlowEditModel", "mageflow_edit")', registry)
-        self.assertIn("MageFlowModel,", registry)
-        self.assertIn("MageFlowEditModel,", registry)
+        self.assertEqual(BY_ARCH["mageflow"].class_name, "MageFlowModel")
+        self.assertEqual(BY_ARCH["mageflow_edit"].class_name, "MageFlowEditModel")
         config = CONFIG_PATH.read_text(encoding="utf-8")
         self.assertIn("'mageflow'", config)
         self.assertIn("'mageflow_edit'", config)
@@ -51,7 +48,7 @@ class MageFlowStaticSupportTest(unittest.TestCase):
 
     def test_ui_defaults_and_docs_include_both_models(self):
         options = UI_OPTIONS_PATH.read_text(encoding="utf-8")
-        readme = README_PATH.read_text(encoding="utf-8")
+        supported_models_doc = SUPPORTED_MODELS_DOC_PATH.read_text(encoding="utf-8")
 
         base_start = options.index("name: 'mageflow'")
         edit_start = options.index("name: 'mageflow_edit'")
@@ -65,8 +62,8 @@ class MageFlowStaticSupportTest(unittest.TestCase):
         self.assertIn("microsoft/Mage-Flow-Edit-Base", edit_block)
         self.assertIn("'datasets.multi_control_paths'", edit_block)
         self.assertIn("'sample.multi_ctrl_imgs'", edit_block)
-        self.assertIn("microsoft/Mage-Flow-Base", readme)
-        self.assertIn("microsoft/Mage-Flow-Edit-Base", readme)
+        self.assertIn("microsoft/Mage-Flow-Base", supported_models_doc)
+        self.assertIn("microsoft/Mage-Flow-Edit-Base", supported_models_doc)
 
 
 if __name__ == "__main__":

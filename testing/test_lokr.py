@@ -65,7 +65,10 @@ album_artwork_module.add_album_artwork = mock.Mock()
 prompt_utils_module = stub_module("toolkit.prompt_utils")
 prompt_utils_module.PromptEmbeds = type("PromptEmbeds", (), {})
 accelerate_module = stub_module("accelerate")
+accelerate_module.__path__ = []
 accelerate_module.Accelerator = type("Accelerator", (), {})
+accelerate_utils_module = stub_module("accelerate.utils")
+accelerate_utils_module.GradientAccumulationPlugin = type("GradientAccumulationPlugin", (), {})
 
 mocked_modules = {
     "diffusers": diffusers_module,
@@ -81,6 +84,7 @@ mocked_modules = {
     "toolkit.audio.album_artwork": album_artwork_module,
     "toolkit.prompt_utils": prompt_utils_module,
     "accelerate": accelerate_module,
+    "accelerate.utils": accelerate_utils_module,
 }
 
 if "torchaudio" not in sys.modules and importlib.util.find_spec("torchaudio") is None:

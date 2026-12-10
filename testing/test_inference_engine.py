@@ -49,15 +49,21 @@ class Client:
 
     def get(self, path):
         c = self._conn()
-        c.request("GET", path, headers=self._headers())
-        r = c.getresponse()
-        return r.status, json.loads(r.read())
+        try:
+            c.request("GET", path, headers=self._headers())
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+        finally:
+            c.close()
 
     def post_json(self, path, body=None):
         c = self._conn()
-        c.request("POST", path, body=json.dumps(body or {}), headers=self._headers())
-        r = c.getresponse()
-        return r.status, json.loads(r.read())
+        try:
+            c.request("POST", path, body=json.dumps(body or {}), headers=self._headers())
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+        finally:
+            c.close()
 
     def upload(self, path, name):
         c = self._conn()
@@ -378,6 +384,26 @@ def main():
         json.dump(results, f, indent=2)
     if counts["FAIL"]:
         sys.exit(1)
+
+
+import tempfile
+import unittest
+
+
+class InferenceEngineLoopbackSmokeTest(unittest.TestCase):
+    def test_engine_health_and_queue_endpoints(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            engine, server, client = start_engine("cpu", tmpdir)
+            try:
+                status, health = client.get("/health")
+                self.assertEqual(status, 200)
+                self.assertTrue(health.get("ok"))
+
+                status, queue = client.get("/queue")
+                self.assertEqual(status, 200)
+                self.assertIn("queued", queue)
+            finally:
+                stop_engine(engine, server)
 
 
 if __name__ == "__main__":

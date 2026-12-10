@@ -3,7 +3,7 @@ import unittest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-OPTIONS_PATH = PROJECT_ROOT / "ui" / "src" / "app" / "jobs" / "new" / "options.ts"
+OPTIONS_PATH = PROJECT_ROOT / "ui" / "src" / "domain" / "modelOptions.ts"
 SIMPLE_JOB_PATH = PROJECT_ROOT / "ui" / "src" / "app" / "jobs" / "new" / "SimpleJob.tsx"
 
 
@@ -23,7 +23,7 @@ class ZImageUiConfigTest(unittest.TestCase):
 
     def test_simple_lora_rank_input_rejects_zero(self):
         source = SIMPLE_JOB_PATH.read_text(encoding="utf-8")
-        start = source.index('label="Linear Rank"')
+        start = source.index('label="Linear rank"')
         end = source.index("max={1024}", start)
         block = source[start:end]
 

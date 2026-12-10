@@ -316,6 +316,9 @@
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
     },
+    "testing.test_phase3_regressions": {
+      "group": "runtime"
+    },
     "testing.test_prefetch_hf_models": {
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."

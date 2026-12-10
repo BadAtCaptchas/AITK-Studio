@@ -360,11 +360,6 @@ class Wan21(BaseModel):
     def load_wan_transformer(self, transformer_path, subfolder=None):
         self.print_and_status_update("Loading transformer")
         dtype = self.torch_dtype
-        transformer = WanTransformer3DModel.from_pretrained(
-            transformer_path,
-            subfolder=subfolder,
-            torch_dtype=dtype,
-        ).to(dtype=dtype)
         orbit_transformer_quantization = (
             self.model_config.quantize
             and is_ostris_qtype(self.model_config.qtype)
@@ -374,15 +369,6 @@ class Wan21(BaseModel):
             raise ValueError(
                 "Splitting model over gpus is not supported for Wan2.1 models")
 
-        if self.model_config.low_vram or orbit_transformer_quantization:
-            # Orbit stages one block at a time from CPU; low-VRAM keeps the
-            # established CPU-loading behavior for the other backends.
-            transformer.to('cpu', dtype=dtype)
-            flush()
-        else:
-            transformer.to(self.device_torch, dtype=dtype)
-            flush()
-
         if self.model_config.assistant_lora_path is not None or self.model_config.inference_lora_path is not None:
             raise ValueError(
                 "Assistant LoRA is not supported for Wan2.1 models currently")
@@ -391,59 +377,69 @@ class Wan21(BaseModel):
             raise ValueError(
                 "Loading LoRA is not supported for Wan2.1 models currently")
 
+        load_kwargs = self.component_load_kwargs("transformer")
+        if (
+            orbit_transformer_quantization
+            and getattr(
+                self.model_config, "accuracy_recovery_adapter", None
+            ) is None
+        ):
+            from toolkit.models.v2.diffusion_models.wan import patch_wan_patch_embedding
+
+            transformer = WanTransformer3DModel.load_model(
+                transformer_path,
+                dtype=dtype,
+                subfolder=subfolder,
+                use_comfy_weights=load_kwargs.get("use_comfy_weights", True),
+                quantize_on_load=False,
+            )
+            transformer.to("cpu", dtype=dtype)
+            patch_wan_patch_embedding(transformer)
+            flush()
+
+            self.print_and_status_update("Quantizing Transformer")
+            patch_dequantization_on_save(transformer)
+            report = quantize_component_in_stages(
+                transformer,
+                weights=self.model_config.qtype,
+                device=self.device_torch,
+                dtype=dtype,
+                block_paths=self.get_transformer_block_names(),
+                exclude=self.get_quantization_exclude_modules(),
+                options=self.model_config.quantize_kwargs,
+                component_label="transformer",
+            )
+            freeze(transformer)
+            self.quantization_report = report
+            self.print_and_status_update(f" - {report.summary()}")
+            if (
+                self.model_config.low_vram
+                and str(self.model_config.qtype).lower() == "orbit4"
+            ):
+                enforce_orbit4_low_vram_coverage(report)
+            flush()
+
+            if self.model_config.layer_offloading and self.model_config.layer_offloading_transformer_percent > 0:
+                attach_layer_offloading(
+                    self,
+                    transformer,
+                    self.device_torch,
+                    offload_percent=self.model_config.layer_offloading_transformer_percent,
+                    component="transformer",
+                    block_paths=self.get_transformer_block_names(),
+                )
+            elif self.model_config.low_vram:
+                self.print_and_status_update("Moving transformer to CPU")
+                transformer.to("cpu")
+            return transformer
+
         # load + quantize + offload + placement, all driven by model_config
         transformer = WanTransformer3DModel.load(
             transformer_path,
             subfolder=subfolder,
-            **self.component_load_kwargs("transformer"),
+            **load_kwargs,
         )
         flush()
-        
-        if self.model_config.quantize:
-            self.print_and_status_update("Quantizing Transformer")
-            if (
-                orbit_transformer_quantization
-                and getattr(
-                    self.model_config, "accuracy_recovery_adapter", None
-                ) is None
-            ):
-                patch_dequantization_on_save(transformer)
-                report = quantize_component_in_stages(
-                    transformer,
-                    weights=self.model_config.qtype,
-                    device=self.device_torch,
-                    dtype=dtype,
-                    block_paths=self.get_transformer_block_names(),
-                    exclude=self.get_quantization_exclude_modules(),
-                    options=self.model_config.quantize_kwargs,
-                    component_label="transformer",
-                )
-                freeze(transformer)
-                self.quantization_report = report
-                self.print_and_status_update(f" - {report.summary()}")
-                if (
-                    self.model_config.low_vram
-                    and str(self.model_config.qtype).lower() == "orbit4"
-                ):
-                    enforce_orbit4_low_vram_coverage(report)
-            else:
-                quantize_model(self, transformer)
-            flush()
-        
-        if self.model_config.layer_offloading and self.model_config.layer_offloading_transformer_percent > 0:
-            attach_layer_offloading(
-                self,
-                transformer,
-                self.device_torch,
-                offload_percent=self.model_config.layer_offloading_transformer_percent,
-                component="transformer",
-                block_paths=self.get_transformer_block_names(),
-            )
-        
-        if self.model_config.low_vram:
-            self.print_and_status_update("Moving transformer to CPU")
-            transformer.to('cpu')
-
         return transformer
 
     def load_model(self):
@@ -473,58 +469,55 @@ class Wan21(BaseModel):
         flush()
 
         self.print_and_status_update("Loading UMT5EncoderModel")
-        
-        tokenizer = UMT5TextEncoder.load_tokenizer(te_path)
-        text_encoder = UMT5TextEncoder.load(
-            te_path, **self.component_load_kwargs("te")
-        )
 
+        tokenizer = UMT5TextEncoder.load_tokenizer(te_path)
+        te_load_kwargs = self.component_load_kwargs("te")
         orbit_text_encoder_quantization = (
             self.model_config.quantize_te
             and is_ostris_qtype(self.model_config.qtype_te)
         )
-        if not orbit_text_encoder_quantization:
-            text_encoder.to(self.device_torch, dtype=dtype)
-        flush()
-
-        if self.model_config.quantize_te:
-            self.print_and_status_update("Quantizing UMT5EncoderModel")
-            if orbit_text_encoder_quantization:
-                patch_dequantization_on_save(text_encoder)
-                report = quantize_component_in_stages(
-                    text_encoder,
-                    weights=self.model_config.qtype_te,
-                    device=self.device_torch,
-                    dtype=dtype,
-                    block_paths=["encoder.block"],
-                    options=self.model_config.quantize_kwargs,
-                    component_label="text_encoder",
-                )
-                freeze(text_encoder)
-                self.text_encoder_quantization_report = report
-                self.print_and_status_update(f" - {report.summary()}")
-                if (
-                    self.model_config.low_vram
-                    and str(self.model_config.qtype_te).lower() == "orbit4"
-                ):
-                    enforce_orbit4_low_vram_coverage(report)
-            else:
-                quantize(
-                    text_encoder,
-                    weights=get_qtype(self.model_config.qtype_te),
-                    **self.model_config.quantize_kwargs,
-                )
-                freeze(text_encoder)
-            flush()
-        
-        if self.model_config.layer_offloading and self.model_config.layer_offloading_text_encoder_percent > 0:
-            attach_layer_offloading(
-                self,
-                text_encoder,
-                self.device_torch,
-                offload_percent=self.model_config.layer_offloading_text_encoder_percent,
-                component="text_encoder",
+        if orbit_text_encoder_quantization:
+            text_encoder = UMT5TextEncoder.load_model(
+                te_path,
+                dtype=dtype,
+                use_comfy_weights=te_load_kwargs.get("use_comfy_weights", True),
+                quantize_on_load=False,
             )
+            text_encoder.to("cpu", dtype=dtype)
+            flush()
+            self.print_and_status_update("Quantizing UMT5EncoderModel")
+            patch_dequantization_on_save(text_encoder)
+            report = quantize_component_in_stages(
+                text_encoder,
+                weights=self.model_config.qtype_te,
+                device=self.device_torch,
+                dtype=dtype,
+                block_paths=["encoder.block"],
+                options=self.model_config.quantize_kwargs,
+                component_label="text_encoder",
+            )
+            freeze(text_encoder)
+            self.text_encoder_quantization_report = report
+            self.print_and_status_update(f" - {report.summary()}")
+            if (
+                self.model_config.low_vram
+                and str(self.model_config.qtype_te).lower() == "orbit4"
+            ):
+                enforce_orbit4_low_vram_coverage(report)
+            flush()
+            if self.model_config.layer_offloading and self.model_config.layer_offloading_text_encoder_percent > 0:
+                attach_layer_offloading(
+                    self,
+                    text_encoder,
+                    self.device_torch,
+                    offload_percent=self.model_config.layer_offloading_text_encoder_percent,
+                    component="text_encoder",
+                )
+        else:
+            text_encoder = UMT5TextEncoder.load(
+                te_path, **te_load_kwargs
+            )
+            flush()
 
         if self.model_config.low_vram:
             print("Moving transformer back to GPU")

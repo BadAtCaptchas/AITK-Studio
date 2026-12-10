@@ -43,7 +43,7 @@ class PretrainedLoraSecurityTest(unittest.TestCase):
             "extensions_built_in", "sd_trainer", "DiffusionTrainer.py"
         )
         start = source.index("    def maybe_save(self):")
-        end = source.index("    async def _update_key", start)
+        end = source.index("    def maybe_sample", start)
         maybe_save_source = source[start:end]
 
         self.assertEqual(maybe_save_source.count("self.save(self.step_num)"), 1)

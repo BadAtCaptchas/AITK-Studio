@@ -133,9 +133,7 @@ test('archive acceptance survives client detach, replays once, and rejects encry
       .toBe(encrypted ? 'failed' : 'completed');
     const result = await (await page.request.get(`${endpoint}?aitk_upload=status&uploadID=${uploadID}`)).json();
     if (encrypted) {
-      expect(result.error).toBe(
-        'Encrypted datasets have been retired. Decrypt this dataset to a plain copy before using it.',
-      );
+      expect(result.error).toBe('ENCRYPTED_DATASETS_REMOVED: Encrypted datasets have been removed.');
       expect(result.result).toBeFalsy();
       continue;
     }

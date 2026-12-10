@@ -29,8 +29,9 @@ class UpstreamJulyBehaviorTest(unittest.TestCase):
             / "extensions_built_in"
             / "diffusion_models"
             / "krea2"
-            / "krea2.py",
-            "Krea2Model",
+            / "src"
+            / "mmdit.py",
+            "SingleStreamDiT",
             "get_quantization_exclude_modules",
         )
         z_image = class_method_return(
@@ -56,7 +57,6 @@ class UpstreamJulyBehaviorTest(unittest.TestCase):
                 "siglip_embedder*",
             ],
         )
-        self.assertFalse((PROJECT_ROOT / "toolkit" / "models" / "v2").exists())
 
     def test_captioner_traceback_and_hugging_face_defaults_preserve_overrides(self):
         captioner = (

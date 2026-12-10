@@ -892,6 +892,22 @@ def main():
         sys.exit(1)
 
 
+import unittest
+
+
+class ModelLoadingHarnessTest(unittest.TestCase):
+    def test_model_tests_registry_and_error_classification(self):
+        self.assertGreater(len(MODEL_TESTS), 0)
+        for arch, entry in MODEL_TESTS.items():
+            self.assertIsInstance(arch, str)
+            self.assertIn("model", entry)
+            self.assertIn("sample", entry)
+
+        self.assertEqual(classify_error(RuntimeError("Cannot connect in offline mode")), "SKIP")
+        self.assertEqual(classify_error(FileNotFoundError("missing.safetensors")), "SKIP")
+        self.assertEqual(classify_error(ValueError("shape mismatch in attention")), "FAIL")
+
+
 if __name__ == "__main__":
     main()
 

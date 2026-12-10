@@ -64,18 +64,16 @@ class FakeMetricKeysCollection:
 
 class SelectiveUpstreamPortsTest(unittest.TestCase):
     def test_zimage_l2p_upstream_port_is_registered(self):
-        registry_source = (
-            PROJECT_ROOT / "extensions_built_in" / "diffusion_models" / "__init__.py"
-        ).read_text(encoding="utf-8")
+        from toolkit.model_registry import BY_ARCH
+
         zimage_init_source = (
             PROJECT_ROOT / "extensions_built_in" / "diffusion_models" / "z_image" / "__init__.py"
         ).read_text(encoding="utf-8")
         ui_options_source = (
-            PROJECT_ROOT / "ui" / "src" / "app" / "jobs" / "new" / "options.ts"
+            PROJECT_ROOT / "ui" / "src" / "domain" / "modelOptions.ts"
         ).read_text(encoding="utf-8")
 
-        self.assertIn('"ZImageL2PModel", "zimage_l2p"', registry_source)
-        self.assertIn("ZImageL2PModel,", registry_source)
+        self.assertEqual(BY_ARCH["zimage_l2p"].class_name, "ZImageL2PModel")
         self.assertIn('if name == "ZImageL2PModel":', zimage_init_source)
         self.assertIn("name: 'zimage_l2p'", ui_options_source)
         self.assertIn("Z-Image L2P (pixel space)", ui_options_source)
@@ -85,7 +83,9 @@ class SelectiveUpstreamPortsTest(unittest.TestCase):
             PROJECT_ROOT / "ui" / "src" / "components" / "SampleImageViewer.tsx"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("getDisplayPath, getMediaUrl, parseRemoteAssetRef", source)
+        self.assertIn("getDisplayPath", source)
+        self.assertIn("getMediaUrl", source)
+        self.assertIn("parseRemoteAssetRef", source)
         self.assertIn("const canDeleteSample", source)
         self.assertIn("handleDelete", source)
         self.assertIn("case 'Delete':", source)

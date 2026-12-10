@@ -44,9 +44,10 @@ export function Modal({
   return (
     <Dialog open={isOpen} onClose={closeOnOverlayClick ? onClose : () => undefined} className="relative z-50">
       <DialogBackdrop className="fixed inset-0 bg-gray-900/75 backdrop-blur-sm transition-opacity" />
-      <div className="fixed inset-0 flex w-screen items-center justify-center overflow-y-auto p-4">
+      {/* Auto margins center a short panel, but keep a tall panel's top reachable. */}
+      <div className="fixed inset-0 flex w-screen items-start justify-center overflow-y-auto p-4">
         <DialogPanel
-          className={`relative mx-auto w-full ${sizeClasses[size]} rounded-xl border border-gray-800 bg-gray-950 text-gray-100 shadow-xl transition-all`}
+          className={`relative mx-auto my-auto w-full ${sizeClasses[size]} rounded-xl border border-gray-800 bg-gray-950 text-gray-100 shadow-xl transition-all`}
         >
           {(title || showCloseButton) && (
             <div className="flex items-center justify-between rounded-t-xl border-b border-gray-800 px-6 py-5">

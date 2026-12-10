@@ -48,6 +48,15 @@ async function openAdvanced(page: Page) {
   return { ...fixture, modal, save };
 }
 
+test('the caption editor tabs remain reachable in a short viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 600 });
+  const { modal } = await openAdvanced(page);
+  await modal.getByRole('button', { name: 'Simple', exact: true }).click();
+  await expect(modal.getByRole('button', { name: 'Advanced', exact: true })).toBeInViewport();
+  await modal.getByRole('button', { name: 'Close modal' }).click();
+  await expect(modal).toHaveCount(0);
+});
+
 test('invalid caption YAML blocks normal and forced saves, then saves corrected values', async ({ page }) => {
   const { state, config, job, modal, save } = await openAdvanced(page);
   await pasteConfig(page, invalidYaml);

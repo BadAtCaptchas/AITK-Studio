@@ -108,6 +108,10 @@ def _release_backward_weight_slot(state, idx):
     state["bwd_slot_free"][idx].record()
 
 
+def _has_immediate_grad_consumer(param):
+    return param.grad is not None or bool(getattr(param, "_post_accumulate_grad_hooks", None))
+
+
 def _stage_grads_to_cpu(
     state, idx, grad_w_gpu, grad_b_gpu, weight_cpu, bias_cpu
 ):
@@ -117,7 +121,8 @@ def _stage_grads_to_cpu(
     consumers join those copies through :func:`sync_grad_transfers`. Gradient
     accumulation is the exception: AccumulateGrad reads a previously populated
     ``.grad`` immediately on the engine thread, so that path must join its slot
-    before returning.
+    before returning. Post-accumulate hooks can also read the first gradient
+    immediately, so join the slot before those hooks can run.
     """
     gs = state["transfer_grad_stream"]
     state["grad_compute_done"][idx].record()
@@ -129,8 +134,8 @@ def _stage_grads_to_cpu(
         if grad_b_gpu is not None:
             grad_b_cpu = grad_b_gpu.to("cpu", non_blocking=True)
         state["grad_xfer_done"][idx].record()
-    if (grad_w_cpu is not None and weight_cpu.grad is not None) or (
-        grad_b_cpu is not None and bias_cpu.grad is not None
+    if (grad_w_cpu is not None and _has_immediate_grad_consumer(weight_cpu)) or (
+        grad_b_cpu is not None and _has_immediate_grad_consumer(bias_cpu)
     ):
         state["grad_xfer_done"][idx].synchronize()
     return grad_w_cpu, grad_b_cpu

@@ -320,6 +320,31 @@ class GradientTransferSynchronizationTest(unittest.TestCase):
             )
         self.assertEqual(state["grad_xfer_done"][0].synchronize_count, 1)
 
+    def test_first_gradient_waits_only_if_an_accumulate_hook_can_read_it(self):
+        for hook_target in ("weight", "bias"):
+            with self.subTest(hook_target=hook_target):
+                state = self._state()
+                weight = torch.nn.Parameter(torch.ones(2, 2))
+                bias = torch.nn.Parameter(torch.ones(2))
+                parameter = weight if hook_target == "weight" else bias
+                hook = parameter.register_post_accumulate_grad_hook(lambda _: None)
+                try:
+                    self.assertIsNone(weight.grad)
+                    self.assertIsNone(bias.grad)
+                    with mock.patch.object(manager_modules.torch.cuda, "stream",
+                                           return_value=contextlib.nullcontext()):
+                        manager_modules._stage_grads_to_cpu(
+                            state, 0, torch.ones_like(weight), torch.ones_like(bias), weight, bias
+                        )
+                        self.assertEqual(state["grad_xfer_done"][0].synchronize_count, 1)
+                        hook.remove()
+                        manager_modules._stage_grads_to_cpu(
+                            state, 0, torch.ones_like(weight), torch.ones_like(bias), weight, bias
+                        )
+                    self.assertEqual(state["grad_xfer_done"][0].synchronize_count, 1)
+                finally:
+                    hook.remove()
+
     def test_public_sync_joins_every_pending_device_stream(self):
         first = _FakeStream()
         second = _FakeStream()

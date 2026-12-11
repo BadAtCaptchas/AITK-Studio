@@ -6,7 +6,7 @@ import torch
 
 from toolkit.optimizer import get_optimizer
 from toolkit.optimizers.adafactor import Adafactor
-from toolkit.optimizers.optimizer_utils import copy_stochastic_bf16
+from toolkit.optimizers.optimizer_utils import copy_stochastic
 
 
 class AdafactorOptimizerTest(unittest.TestCase):
@@ -152,10 +152,8 @@ class AdafactorOptimizerTest(unittest.TestCase):
         gradient = torch.randn(start.shape, generator=rng).bfloat16()
         opts = dict(stochastic_rounding=True, stochastic_accumulation=False)
         dense, tiled = self._new_optimizer(start, 0, **opts), self._new_optimizer(start, 46, **opts)
-        # The production dispatcher rejects CPU tensors. Exercise the actual BF16
-        # rounder on CPU to check call geometry and the distribution-sized error.
         with mock.patch("toolkit.optimizers.adafactor.copy_stochastic",
-                        wraps=copy_stochastic_bf16) as rounding, torch.random.fork_rng():
+                        wraps=copy_stochastic) as rounding, torch.random.fork_rng():
             torch.manual_seed(680)
             self._update(*dense, gradient)
             torch.manual_seed(680)
@@ -163,6 +161,20 @@ class AdafactorOptimizerTest(unittest.TestCase):
         self.assertEqual([call.args[0].shape for call in rounding.call_args_list],
                          [(13, 11), (4, 11), (4, 11), (4, 11), (1, 11)])
         self._compare(dense, tiled, rtol=0, atol=torch.finfo(torch.bfloat16).eps * 2)
+
+    def test_cpu_bf16_post_accumulate_hook_combines_two_backwards(self):
+        start = torch.ones(13, 11, dtype=torch.bfloat16)
+        optimizer, parameter = self._new_optimizer(
+            start, 46, stochastic_rounding=True, stochastic_accumulation=True,
+        )
+        parameter.float().sum().backward()
+        (parameter.float().sum() * 2).backward()
+        torch.testing.assert_close(parameter._accum_grad, torch.full_like(start, 3), rtol=0, atol=0)
+        torch.testing.assert_close(parameter, start, rtol=0, atol=0)
+        self.assertFalse(optimizer.state)
+        optimizer.step()
+        self.assertFalse(torch.equal(parameter, start))
+        self.assertEqual(optimizer.state[parameter]["step"], 1)
 
     def test_unsupported_geometries_and_first_moment_keep_dense_path(self):
         cases = [(torch.ones(6, 6).t(), 12, {}), (torch.ones(6, 6), 5, {}),

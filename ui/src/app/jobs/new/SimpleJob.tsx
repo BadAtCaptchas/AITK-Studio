@@ -562,7 +562,6 @@ export default function SimpleJob({
     { value: 'automagic', label: 'Automagic' },
     { value: 'automagic2', label: 'Automagic v2' },
     { value: 'automagic3', label: 'Automagic v3' },
-    { value: 'automagic4', label: 'Automagic v4 (experimental)' },
     { value: 'prodigyopt', label: 'Prodigy' },
     { value: 'prodigy8bit', label: 'Prodigy8Bit' },
   ];
@@ -1293,7 +1292,11 @@ export default function SimpleJob({
                       label="Optimizer"
                       value={processConfig.train.optimizer}
                       onChange={value => setJobConfig(value, 'config.process[0].train.optimizer')}
-                      options={optimizerOptions}
+                      options={
+                        processConfig.train.optimizer === 'automagic4'
+                          ? [...optimizerOptions, { value: 'automagic4', label: 'Automagic v4 (legacy)' }]
+                          : optimizerOptions
+                      }
                     />
                     <NumberInput
                       label="Weight decay"

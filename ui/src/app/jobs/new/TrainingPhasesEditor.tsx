@@ -18,7 +18,6 @@ const optimizerOptions = [
   { value: 'automagic', label: 'Automagic' },
   { value: 'automagic2', label: 'Automagic v2' },
   { value: 'automagic3', label: 'Automagic v3' },
-    { value: 'automagic4', label: 'Automagic v4 (experimental)' },
   { value: 'prodigyopt', label: 'Prodigy' },
   { value: 'prodigy8bit', label: 'Prodigy8Bit' },
 ];
@@ -162,7 +161,11 @@ export default function TrainingPhasesEditor({ train, setJobConfig, disableTimes
                     label="Optimizer"
                     value={phase.optimizer ?? train.optimizer}
                     onChange={value => updatePhase(index, { optimizer: value })}
-                    options={optimizerOptions}
+                    options={
+                      (phase.optimizer ?? train.optimizer) === 'automagic4'
+                        ? [...optimizerOptions, { value: 'automagic4', label: 'Automagic v4 (legacy)' }]
+                        : optimizerOptions
+                    }
                   />
                   <NumberInput
                     label="Learning Rate"

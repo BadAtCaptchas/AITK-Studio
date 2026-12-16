@@ -46,20 +46,21 @@ class VisionTower:
         positions, hidden = state["pos_embed.weight"].shape
         patch = state["patch_embed.proj.weight"].shape  # (hidden, channels, frames, patch, patch)
         mergers = len({key.split(".")[1] for key in state if key.startswith("deepstack_merger_list.")})
-        config = Qwen3VLVisionConfig(
-            depth=1 + max(int(key.split(".")[1]) for key in state if key.startswith("blocks.")),
-            hidden_size=hidden,
-            intermediate_size=state["blocks.0.mlp.linear_fc1.weight"].shape[0],
-            num_heads=VISION_HEADS,
-            in_channels=patch[1],
-            patch_size=patch[-1],
-            temporal_patch_size=patch[2],
-            spatial_merge_size=math.isqrt(state["merger.linear_fc1.weight"].shape[1] // hidden),
-            out_hidden_size=state["merger.linear_fc2.weight"].shape[0],
-            num_position_embeddings=positions,
-            # which blocks feed the deepstack mergers is in no tensor shape; their output is not used
-            deepstack_visual_indexes=tuple(range(mergers)),
-        )
+        # Use Transformers' public config deserializer for its generated constructor.
+        config = Qwen3VLVisionConfig.from_dict({
+            "depth": 1 + max(int(key.split(".")[1]) for key in state if key.startswith("blocks.")),
+            "hidden_size": hidden,
+            "intermediate_size": state["blocks.0.mlp.linear_fc1.weight"].shape[0],
+            "num_heads": VISION_HEADS,
+            "in_channels": patch[1],
+            "patch_size": patch[-1],
+            "temporal_patch_size": patch[2],
+            "spatial_merge_size": math.isqrt(state["merger.linear_fc1.weight"].shape[1] // hidden),
+            "out_hidden_size": state["merger.linear_fc2.weight"].shape[0],
+            "num_position_embeddings": positions,
+            # The source block indexes are not encoded in the state; the outputs are unused.
+            "deepstack_visual_indexes": list(range(mergers)),
+        })
         with torch.device("meta"):
             model = Qwen3VLVisionModel(config)
         model.load_state_dict({key: value.to(device, torch.bfloat16) for key, value in state.items()}, assign=True, strict=True)

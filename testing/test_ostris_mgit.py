@@ -1,5 +1,6 @@
 """Offline preview coverage with a toy transformer, never production weights."""
 import unittest
+from unittest.mock import patch
 
 import torch
 
@@ -60,3 +61,28 @@ class OstrisMGITTests(unittest.TestCase):
         digits.square().sum().backward()
         self.assertTrue(torch.isfinite(logits.grad).all())
         self.assertGreater(torch.count_nonzero(logits.grad).item(), 0)
+
+    def test_vision_tower_loads_and_encodes_image_tokens_offline(self):
+        from transformers.models.qwen3_vl.configuration_qwen3_vl import Qwen3VLVisionConfig
+        from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
+        from extensions_built_in.diffusion_models.ostris_mgit.src import vision
+
+        config = Qwen3VLVisionConfig.from_dict({
+            "depth": 1, "hidden_size": 64, "intermediate_size": 96, "num_heads": 16,
+            "in_channels": 3, "patch_size": 16, "temporal_patch_size": 2,
+            "spatial_merge_size": 2, "out_hidden_size": 32,
+            "num_position_embeddings": 4, "deepstack_visual_indexes": [],
+        })
+        weights = {
+            vision.VISION_PREFIX + name: value
+            for name, value in Qwen3VLVisionModel(config).state_dict().items()
+        }
+        tower = vision.VisionTower(weights, torch.device("cpu"))
+        self.assertEqual(tower.config.depth, 1)
+        self.assertEqual(tower.config.num_heads, 16)
+        self.assertEqual(tower.config.out_hidden_size, 32)
+        with patch.object(vision, "VISION_PX", 32):
+            tokens, grid_h, grid_w = tower(torch.zeros(2, 3, 32, 32))
+        self.assertEqual((grid_h, grid_w), (1, 1))
+        self.assertEqual(tuple(tokens.shape), (2, 1, 32))
+        self.assertTrue(torch.isfinite(tokens).all())

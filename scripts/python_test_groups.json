@@ -292,6 +292,9 @@
     "testing.test_network_policy": {
       "group": "lightweight"
     },
+    "testing.test_ostris_mgit": {
+      "group": "runtime"
+    },
     "testing.test_ollama_captioner": {
       "group": "runtime"
     },

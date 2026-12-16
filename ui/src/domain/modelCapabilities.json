@@ -2,6 +2,12 @@
   "version": 1,
   "models": [
     {
+      "arch": "ostris_mgit",
+      "module": "extensions_built_in.diffusion_models.ostris_mgit.ostris_mgit",
+      "className": "OstrisMGITModel",
+      "optionalDependencies": []
+    },
+    {
       "arch": "chroma",
       "module": "extensions_built_in.diffusion_models.chroma",
       "className": "ChromaModel",
@@ -451,6 +457,57 @@
     }
   ],
   "choices": [
+    {
+      "name": "ostris_mgit",
+      "arch": "ostris_mgit",
+      "label": "Ostris MGIT (Preview)",
+      "group": "image",
+      "isVideoModel": false,
+      "additionalSections": [
+        "datasets.control_path",
+        "sample.ctrl_img",
+        "model.low_vram"
+      ],
+      "disableSections": [
+        "network.conv",
+        "model.quantize_te",
+        "train.timestep_type",
+        "train.unload_text_encoder"
+      ],
+      "allowedNetworkTypes": [
+        "lora",
+        "lokr"
+      ],
+      "controls": [],
+      "tasks": [
+        "train",
+        "generate"
+      ],
+      "deviceBackends": [
+        "cuda"
+      ],
+      "precisions": [
+        "bf16",
+        "bfloat16",
+        "fp16",
+        "float16",
+        "fp32",
+        "float32"
+      ],
+      "outputType": "image",
+      "dimensions": {
+        "minimum": 1,
+        "maximum": 32768
+      },
+      "frames": {
+        "minimum": 1,
+        "maximum": 100000,
+        "multipleAfterFirst": 1
+      },
+      "offloading": {
+        "layers": false
+      }
+    },
     {
       "name": "anima",
       "arch": "anima",

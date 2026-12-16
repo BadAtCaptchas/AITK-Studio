@@ -2021,6 +2021,12 @@ def validate_configs(
 ):
     from toolkit.memory_management.offload import is_block_offload_arch_supported
 
+    if model_config.arch == "ostris_mgit":
+        if any(dataset.cache_latents or dataset.cache_latents_to_disk for dataset in dataset_configs):
+            raise ValueError("Ostris MGIT needs raw images; disable both latent cache settings")
+        if train_config.train_text_encoder or train_config.unload_text_encoder:
+            raise ValueError("Ostris MGIT uses its internal transformer for text; disable text encoder training and unloading")
+
     if model_config.arch == "fibo2":
         if train_config.train_text_encoder:
             raise ValueError("Fibo 2.0 requires frozen text conditioning")

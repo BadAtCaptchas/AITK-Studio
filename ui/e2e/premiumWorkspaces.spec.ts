@@ -693,6 +693,38 @@ async function monitorFixtures(page: Page) {
   await page.route('**/api/jobs/*/samples*', route => route.fulfill({ json: { images: [] } }));
 }
 
+test('job metrics filter series without changing selection and keep chart zoom', async ({ page }) => {
+  await monitorFixtures(page);
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.goto('/jobs/portrait?tab=loss_log');
+
+  const filter = page.getByRole('searchbox', { name: 'Filter metric series' });
+  const loss = page.getByTitle('loss/loss', { exact: true });
+  await expect(loss).toHaveAttribute('aria-pressed', 'true');
+  await filter.fill('missing series');
+  await expect(page.getByText('No matching metric series.')).toBeVisible();
+  await expect(loss).toBeHidden();
+  await expect(page.locator('.u-over')).toBeVisible();
+  await filter.fill(' LOSS/LOSS ');
+  await expect(loss).toHaveAttribute('aria-pressed', 'true');
+
+  const plot = page.locator('.u-over');
+  await plot.scrollIntoViewIfNeeded();
+  const box = await plot.boundingBox();
+  if (!box) throw new Error('Metric chart is not visible');
+  const { x, y, width, height } = box;
+  await page.mouse.move(x + width * 0.25, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width * 0.65, y + height / 2, { steps: 10 });
+  await page.mouse.up();
+  const reset = page.getByRole('button', { name: 'Reset zoom' });
+  await expect(reset).toBeVisible();
+  await page.getByRole('button', { name: 'Raw', exact: true }).click();
+  await expect(reset).toBeVisible();
+  await reset.click();
+  await expect(reset).toBeHidden();
+});
+
 test('monitor renders the selected workbench in both themes across desktop, tablet, mobile, and 200 percent reflow', async ({
   page,
   browser,

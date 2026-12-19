@@ -677,6 +677,12 @@ function JobLossGraphContent({ job, compact = false }: Props) {
   const [clipOutliers, setClipOutliers] = useState(initialSettings.clipOutliers ?? false);
   const [smoothing, setSmoothing] = useState(initialSettings.smoothing ?? 82);
   const deferredSmoothing = useDeferredValue(smoothing);
+  const [metricSearch, setMetricSearch] = useState('');
+  const metricQuery = metricSearch.trim().toLowerCase();
+  const visibleLossKeys = useMemo(
+    () => lossKeys.filter(key => key.toLowerCase().includes(metricQuery) || cleanLabel(key).toLowerCase().includes(metricQuery)),
+    [lossKeys, metricQuery],
+  );
   const [enabledChoices, setEnabledLoss] = useState<Record<string, boolean>>(initialSettings.enabledLoss ?? {});
   const defaultLossKey =
     (lossKeys.includes('loss/loss') && 'loss/loss') ||
@@ -851,7 +857,7 @@ function JobLossGraphContent({ job, compact = false }: Props) {
   const phaseTransitionsRef = useRef<PhaseTransition[]>([]);
   const eventMarkersRef = useRef<EventMarker[]>([]);
   const yClipRef = useRef<{ min: number; max: number } | null>(null);
-  const isZoomedRef = useRef(false);
+  const zoomRef = useRef<{ tab: ChartTab; min: number; max: number } | null>(null);
   const hoverRafRef = useRef<number | null>(null);
   const queuedHoverRef = useRef<HoverState | null>(null);
 
@@ -864,10 +870,6 @@ function JobLossGraphContent({ job, compact = false }: Props) {
   useEffect(() => {
     yClipRef.current = built.yClip;
   }, [built.yClip]);
-
-  useEffect(() => {
-    isZoomedRef.current = isZoomed;
-  }, [isZoomed]);
 
   useEffect(() => {
     return () => {
@@ -917,6 +919,8 @@ function JobLossGraphContent({ job, compact = false }: Props) {
     }
     if (!containerRef.current || !chartHostRef.current || !built.hasData) return;
 
+    const savedZoom = zoomRef.current?.tab === chartTab ? zoomRef.current : null;
+    let initializing = true;
     const host = chartHostRef.current;
     const rect = host.getBoundingClientRect();
     const initialHeight = rect.height > 0 ? Math.max(MIN_CANVAS_HEIGHT, rect.height) : FALLBACK_CANVAS_HEIGHT;
@@ -995,18 +999,32 @@ function JobLossGraphContent({ job, compact = false }: Props) {
         ],
         setScale: [
           (u, key) => {
-            if (key !== 'x') return;
+            if (initializing || key !== 'x') return;
             const xs = u.data[0] as number[];
             if (!xs?.length) return;
             const sx = u.scales.x;
-            setIsZoomed(sx.min !== xs[0] || sx.max !== xs[xs.length - 1]);
+            const { min, max } = sx;
+            const zoomed = min != null && max != null && min < max && (min !== xs[0] || max !== xs[xs.length - 1]);
+            zoomRef.current = zoomed ? { tab: chartTab, min, max } : null;
+            setIsZoomed(zoomed);
           },
         ],
       },
     };
 
-    uplotRef.current = new uPlot(opts, built.data, containerRef.current);
-    setIsZoomed(false);
+    const u = new uPlot(opts, built.data, containerRef.current);
+    uplotRef.current = u;
+    initializing = false;
+
+    const xs = built.data[0] as number[];
+    const min = savedZoom ? Math.max(savedZoom.min, xs[0]) : NaN;
+    const max = savedZoom ? Math.min(savedZoom.max, xs[xs.length - 1]) : NaN;
+    if (min < max && (min !== xs[0] || max !== xs[xs.length - 1])) {
+      u.setScale('x', { min, max });
+    } else {
+      zoomRef.current = null;
+      setIsZoomed(false);
+    }
     const raf = requestAnimationFrame(() => {
       const u = uplotRef.current;
       if (!u) return;
@@ -1024,7 +1042,7 @@ function JobLossGraphContent({ job, compact = false }: Props) {
   useEffect(() => {
     const u = uplotRef.current;
     if (!u) return;
-    if (isZoomedRef.current) {
+    if (zoomRef.current) {
       u.setData(built.data, false);
       u.redraw(true, true);
     } else {
@@ -1365,11 +1383,23 @@ function JobLossGraphContent({ job, compact = false }: Props) {
 
             <div className="border border-gray-800 bg-gray-950 p-3">
               <div className="text-xs text-gray-400 mb-2">Metric Series</div>
+              {lossKeys.length > 0 && (
+                <input
+                  type="search"
+                  aria-label="Filter metric series"
+                  placeholder="Filter metric series"
+                  value={metricSearch}
+                  onChange={event => setMetricSearch(event.target.value)}
+                  className="mb-2 w-full max-w-xs rounded-md border border-gray-800 bg-gray-900 px-2.5 py-1 text-sm text-gray-200"
+                />
+              )}
               {lossKeys.length === 0 ? (
                 <div className="text-sm text-gray-500">No metric keys found yet.</div>
+              ) : visibleLossKeys.length === 0 ? (
+                <div className="text-sm text-gray-500">No matching metric series.</div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {lossKeys.map(key => (
+                  {visibleLossKeys.map(key => (
                     <button
                       key={key}
                       type="button"

@@ -85,8 +85,14 @@ export function browserRequestError(headers: Headers, url: string, method: strin
       return 'Invalid Origin';
     }
   }
-  if (headers.get('sec-fetch-site') === 'cross-site') return 'Cross-site requests are not allowed';
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && headers.has('cookie') && !origin && !headers.has('authorization'))
+  const fetchSite = headers.get('sec-fetch-site');
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  if (fetchSite === 'cross-site') return 'Cross-site requests are not allowed';
+  // Same-site is not same-origin (including different localhost ports). Reject
+  // browser mutation metadata even when no auth cookie or Origin was sent.
+  if (isMutation && fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none')
+    return 'Cross-origin browser commands are not allowed';
+  if (isMutation && headers.has('cookie') && !origin && !headers.has('authorization'))
     return 'Origin is required for browser commands';
   return null;
 }

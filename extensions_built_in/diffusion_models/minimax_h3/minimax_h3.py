@@ -58,6 +58,7 @@ from toolkit.models.v2.resolver import (
     find_file_recursive,
     repo_id_from_name_or_path,
     resolve_comfy_file,
+    resolve_named_file,
 )
 from toolkit.paths import MODELS_PATH
 from toolkit.util.comfy_quant_import import import_comfy_quantized_layers
@@ -512,8 +513,31 @@ class MinimaxH3Model(BaseModel):
         self.assistant_lora.is_active = True
         self.invert_assistant_lora = False
 
+    def _resolve_dit_path(self) -> str:
+        component = self._dit_component()
+        override = self.model_config.model_kwargs.get(f"{component}_path")
+        if override is not None:
+            if not os.path.isfile(override):
+                raise FileNotFoundError(f"Override file for {component} does not exist: {override}")
+            return override
+        name_or_path = self.model_config.name_or_path
+        if name_or_path and name_or_path.lower().endswith(".safetensors"):
+            if os.path.isfile(name_or_path):
+                return name_or_path
+            if os.path.isabs(name_or_path) or name_or_path.startswith(".") or os.path.exists(name_or_path):
+                raise FileNotFoundError(f"Transformer checkpoint does not exist: {name_or_path}")
+            # A hub reference is not a relative filesystem escape.
+            if any(part in ("", ".", "..") or "\\" in part or ":" in part
+                   for part in name_or_path.split("/")):
+                raise ValueError(f"Invalid transformer checkpoint reference: {name_or_path}")
+            resolved = resolve_named_file(name_or_path, component="transformer")
+            if not os.path.isfile(resolved):
+                raise FileNotFoundError(f"Transformer checkpoint is not a file: {resolved}")
+            return resolved
+        return self._resolve_comfy_file(component)
+
     def _load_transformer(self) -> MiniMaxH3Transformer:
-        dit_path = self._resolve_comfy_file(self._dit_component())
+        dit_path = self._resolve_dit_path()
         self.print_and_status_update(f"Loading transformer from {dit_path}")
         state_dict = load_file(dit_path)
 
@@ -755,7 +779,7 @@ class MinimaxH3Model(BaseModel):
         return image
 
     def get_prompt_embeds(self, prompt, control_images=None) -> AdvancedPromptEmbeds:
-        if isinstance(prompt, str):
+        if isinstance(prompt, str) or prompt is None:
             prompt = [prompt]
         if self.text_encoder.device == torch.device("cpu"):
             self.text_encoder.to(self.device_torch)
@@ -808,7 +832,7 @@ class MinimaxH3Model(BaseModel):
                 self.text_encoder,
                 self.tokenizer,
                 self.processor,
-                p.strip(),
+                (p if isinstance(p, str) else "").strip(),
                 keyframes=keyframes,
                 device=self.device_torch,
                 dtype=self.torch_dtype,

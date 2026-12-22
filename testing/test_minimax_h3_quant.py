@@ -540,5 +540,140 @@ class Nvfp4PersistenceTests(unittest.TestCase):
             )
 
 
+
+class MiniMaxH3SamplingTests(unittest.TestCase):
+    """Exercise the real packing, schedules and CFG math without model weights."""
+
+    def test_cfg_guides_both_streams_preserving_reference_rows(self):
+        from unittest.mock import Mock
+        from extensions_built_in.diffusion_models.minimax_h3.src.pipeline import MiniMaxH3Pipeline
+
+        def sample(scale, conditional_value=3.0, with_unconditional=True):
+            calls = []
+            decoded = {}
+            pdd = Mock(return_value=None)
+
+            def transformer(**inputs):
+                text = inputs["encoder_hidden_states"]
+                calls.append((text.shape[1], inputs["row_timesteps"].shape[-1],
+                              inputs["token_tags"].shape[-1], inputs["position_ids"].shape[1]))
+                video, audio = inputs["hidden_states"], inputs["audio_hidden_states"]
+                # A deliberately different prediction for each prompt, on every row.
+                value = text.mean().item()
+                return torch.full_like(video, value), torch.full_like(audio, value)
+
+            def decode_video(latents):
+                decoded["video"] = latents.clone()
+                return torch.zeros(1, 3, 5, 32, 32)
+
+            def decode_audio(latents):
+                decoded["audio"] = latents.clone()
+                return torch.zeros(2, 1, 8)
+
+            model = SimpleNamespace(
+                device_torch=torch.device("cpu"),
+                torch_dtype=torch.float32,
+                transformer=transformer,
+                _num_audio_latents=lambda _: 2,
+                _uses_latent_keyframe_conditioning=lambda: False,
+                _park_vae_for_denoise=lambda: None,
+                _stage_for_sampling=lambda: None,
+                _stage_for_decode=lambda: None,
+                _pdd_weights=pdd,
+                decode_latents=decode_video,
+                decode_audio_latents=decode_audio,
+            )
+
+            def embeds(length, value):
+                return SimpleNamespace(
+                    text_embeds=[torch.full((length, 8), value)],
+                    text_token_tags=[torch.full((length,), packing.TEXT_TAG, dtype=torch.long)],
+                )
+
+            MiniMaxH3Pipeline(model)(
+                conditional_embeds=embeds(3, conditional_value),
+                unconditional_embeds=embeds(1, 1.0) if with_unconditional else None,
+                height=32, width=32, num_frames=5, sigmas=[1.0],
+                latents=torch.zeros(1, 24, packing.video_latent_num_frames(5), 2, 2),
+                generator=torch.Generator(device="cpu").manual_seed(10),
+                ref_images=[{"latent": torch.zeros(24, 1, 2, 2),
+                             "audio_rows": torch.zeros(2, 32)}],
+                guidance_scale=scale,
+            )
+            self.assertEqual(pdd.call_count, 1, "shared PDD interval per step")
+            for _, timestep_rows, tag_rows, position_rows in calls:
+                self.assertEqual(timestep_rows, tag_rows)
+                self.assertEqual(tag_rows, position_rows)
+            return calls, decoded
+
+        single, positive = sample(1.0)
+        negative_calls, negative = sample(1.0, conditional_value=1.0)
+        dual, guided = sample(2.0)
+        no_negative, legacy = sample(2.0, with_unconditional=False)
+        self.assertEqual([c[0] for c in single], [3])
+        self.assertEqual(len(negative_calls), 1)
+        self.assertEqual([c[0] for c in dual], [3, 1])
+        self.assertEqual(dual[0][1] - dual[1][1], 2)
+        self.assertEqual(len(no_negative), 1)
+        for stream in ("video", "audio"):
+            torch.testing.assert_close(guided[stream], negative[stream] + 2 * (positive[stream] - negative[stream]))
+            torch.testing.assert_close(legacy[stream], positive[stream])
+
+    def test_empty_negative_prompt_is_encoded(self):
+        from unittest.mock import Mock, patch
+        model = SimpleNamespace(
+            text_encoder=SimpleNamespace(device=torch.device("cpu"), to=Mock()),
+            tokenizer=None, processor=None, device_torch=torch.device("cpu"),
+            torch_dtype=torch.float32, max_text_length=16,
+            _prompt_encoder_kwargs=lambda: {},
+        )
+        embeds = torch.ones(1, 8)
+        tags = torch.tensor([packing.TEXT_TAG])
+        with patch("extensions_built_in.diffusion_models.minimax_h3.minimax_h3.encode_minimax_h3_prompt",
+                   return_value=(embeds, tags)) as encode:
+            result = MinimaxH3Model.get_prompt_embeds(model, None)
+            self.assertEqual(encode.call_args.args[3], "")
+            torch.testing.assert_close(result.text_embeds[0], embeds)
+            torch.testing.assert_close(result.text_token_tags[0], tags)
+
+    def test_explicit_transformer_paths_and_component_override(self):
+        from unittest.mock import Mock, patch
+
+        with tempfile.TemporaryDirectory() as root:
+            checkpoint = os.path.join(root, "custom.safetensors")
+            override = os.path.join(root, "override.safetensors")
+            for filename in (checkpoint, override):
+                with open(filename, "wb"):
+                    pass
+            component = "dit_fl2va_pruned"
+            config = SimpleNamespace(name_or_path=checkpoint, model_kwargs={})
+            model = SimpleNamespace(model_config=config, _dit_component=lambda: component,
+                                    _resolve_comfy_file=Mock(return_value="default"))
+            def resolve():
+                return MinimaxH3Model._resolve_dit_path(model)
+            self.assertEqual(resolve(), checkpoint)
+            config.model_kwargs[f"{component}_path"] = override
+            self.assertEqual(resolve(), override)
+            config.model_kwargs[f"{component}_path"] = root
+            with self.assertRaises(FileNotFoundError):
+                resolve()
+            config.model_kwargs.clear()
+            config.name_or_path = os.path.join(root, "missing.safetensors")
+            with self.assertRaises(FileNotFoundError):
+                resolve()
+            config.name_or_path = "example/checkpoint/../escape.safetensors"
+            with self.assertRaises(ValueError):
+                resolve()
+            config.name_or_path = "example/checkpoint/custom.safetensors"
+            with patch("extensions_built_in.diffusion_models.minimax_h3.minimax_h3.resolve_named_file",
+                       return_value=checkpoint) as named:
+                self.assertEqual(resolve(), checkpoint)
+                named.assert_called_once_with(config.name_or_path, component="transformer")
+            from toolkit.models.v2.resolver import repo_id_from_name_or_path
+            self.assertEqual(repo_id_from_name_or_path("example/checkpoint/custom.SAFETENSORS", "default"), "default")
+            config.name_or_path = "Comfy-Org/MiniMax-H3"
+            self.assertEqual(resolve(), "default")
+            model._resolve_comfy_file.assert_called_once_with(component)
+
 if __name__ == "__main__":
     unittest.main()

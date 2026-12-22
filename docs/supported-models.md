@@ -103,8 +103,14 @@ Browse the model integrations included in AITK Studio. Available training modes 
 - [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) (MiniMax H3 and MiniMax H3 Ref2VA, joint video/audio and single-image training)
   - Supports T2V, first-frame I2V, image-only training, joint audio/video training, 24 fps defaults, automatic frame counts, and the H3 `17n+5` frame grid.
   - Supports pruned and non-pruned checkpoints, local-first Comfy weights under `MODELS_PATH`, ConvRot/NVFP4 prequantized components, layer offloading, VSA sparse attention when available, and a dense-attention fallback.
+  - Sampling defaults to guidance 1 (one transformer pass per step). With a negative/empty-prompt embedding and other guidance values, classifier-free guidance adds a second pass for both video and audio. Keep guidance 1 for distilled checkpoints unless deliberately testing CFG; results and throughput on full checkpoints are unverified.
+  - An explicit local or Hugging Face `org/repo/file.safetensors` transformer checkpoint can replace the default download, subject to the existing architecture, partition and packed-weight checks; the component-specific path override still takes precedence.
   - The shared base download is approximately 43 GB. Ref2VA supports multiple reference images/videos, picture or static-video presentation, the v2 training adapter, contrastive guidance, and D-OPSD self-distillation. New base H3 jobs use the v3 training adapter. New jobs default to the adapter alone; saved contrastive guidance settings remain unchanged.
 - [FastVideo/FastVideo-FastH3-Comfy](https://huggingface.co/FastVideo/FastVideo-FastH3-Comfy) (`minimax_h3_vsa_v2`: FastH3 8-Step V2). Uses the matching v1 training adapter, 80% sparse attention, video shift 10 and audio shift 3. Sample with eight steps and guidance 1. Reference conditioning is unsupported. Existing `minimax_h3_vsa` jobs keep the legacy four-step implementation.
+
+## Ostris MGIT
+
+- `model_kwargs.lock_by_group` optionally locks codes in coarse-to-fine groups during both training and sampling. Leave it unset or false for the released preview; enable it only for a tokenizer and checkpoint trained with the matching order. It is not a speed or quality upgrade for existing weights.
 
 ## Experimental
 

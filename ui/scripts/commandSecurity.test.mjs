@@ -101,6 +101,24 @@ test('ingress rejects rebinding/cross-site commands and strips spoofed client id
   assert.equal(forwarded['x-forwarded-for'], undefined);
 });
 
+test('unauthenticated browser commands reject non-same-origin fetch metadata', () => {
+  const check = (site, method, origin) => browserRequestError(
+    new Headers({ host: 'localhost', ...(site ? { 'sec-fetch-site': site } : {}), ...(origin ? { origin } : {}) }),
+    'http://localhost/api/jobs',
+    method,
+  );
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    assert.equal(check('same-site', method), 'Cross-origin browser commands are not allowed');
+    assert.equal(check('cross-site', method), 'Cross-site requests are not allowed');
+    assert.equal(check('unknown', method), 'Cross-origin browser commands are not allowed');
+    assert.equal(check('same-origin', method, 'http://localhost'), null);
+    assert.equal(check('same-origin', method, 'http://localhost:4000'), 'Origin is not allowed');
+    assert.equal(check('none', method), null);
+    assert.equal(check(undefined, method), null);
+  }
+  assert.equal(check('same-site', 'GET'), null);
+});
+
 test('asset capabilities bind representation, read method, worker, path and expiry', () => {
   const original = process.env.AI_TOOLKIT_AUTH;
   process.env.AI_TOOLKIT_AUTH = 'asset-test-key';

@@ -86,3 +86,62 @@ class OstrisMGITTests(unittest.TestCase):
         self.assertEqual((grid_h, grid_w), (1, 1))
         self.assertEqual(tuple(tokens.shape), (2, 1, 32))
         self.assertTrue(torch.isfinite(tokens).all())
+
+    def test_group_order_lock_masks_and_legacy_seed_parity(self):
+        from extensions_built_in.diffusion_models.ostris_mgit.src.codes import halton_rank, halton_mask
+
+        def ranks(group_order=None):
+            generator = torch.Generator(device="cpu").manual_seed(123)
+            extra = {} if group_order is None else {"by_group": group_order}
+            return halton_rank(3, 5, 3, 2, generator, **extra)
+
+        # The published preview continues to use the original interleaved order.
+        torch.testing.assert_close(ranks(), ranks(False))
+        legacy_order = halton_rank(2, 3, 2, 1, torch.Generator().manual_seed(123)).argsort(1)
+        self.assertEqual(legacy_order.tolist(), [[9, 11, 0, 2, 7, 4, 6, 5, 10, 1, 3, 8]])
+        rank = ranks(True).view(2, 15, 3)
+        for group in range(3):
+            expected = torch.arange(group * 15, (group + 1) * 15).expand(2, -1)
+            torch.testing.assert_close(rank[:, :, group].sort(dim=1).values, expected)
+        fractions = torch.tensor([[0.0], [1 / 3], [2 / 3], [1.0]])
+        mask = halton_mask(fractions, 3, 5, 3, fractions.device, by_group=True).view(4, 15, 3)
+        self.assertEqual(mask.sum(dim=(1, 2)).tolist(), [1, 15, 30, 45])
+        self.assertFalse(mask[1, :, :2].any())
+        self.assertTrue(mask[1, :, 2].all())
+        self.assertFalse(mask[2, :, 0].any())
+        self.assertTrue(mask[2, :, 1:].all())
+
+    def test_progressive_mode_is_used_by_training_and_sampler(self):
+        from types import SimpleNamespace
+        from extensions_built_in.diffusion_models.ostris_mgit.ostris_mgit import OstrisMGITModel
+
+        def assert_progressive(known):
+            rows = known.reshape(known.shape[0], -1, 3)
+            for group in range(2):
+                self.assertTrue((~rows[:, :, group + 1].any(dim=1) | rows[:, :, group].all(dim=1)).all())
+
+        snapshots = []
+
+        def forward_image(grid, known, _cond):
+            snapshots.append(known.clone())
+            return torch.zeros(1, grid.numel(), 6)
+
+        model = SimpleNamespace(
+            model_unwrapped=SimpleNamespace(code_groups=3, forward_image=forward_image,
+                                            code_logits=lambda states: states),
+            device_torch=torch.device("cpu"), lock_by_group=True,
+            sample_temperature=1.0, sample_temperature_end=0.2,
+            timestep_shift=1.0, first_timestep_chance=0.0,
+        )
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(5)
+            indices = torch.zeros(4, 2, 3, 3, dtype=torch.long)
+            mask = OstrisMGITModel._train_code_mask(model, indices)
+            assert_progressive(~mask)
+        result = OstrisMGITModel._sample_codes(model, {}, None, 2, 3, 8, 1.0,
+                                             torch.Generator().manual_seed(7))
+        self.assertEqual(tuple(result.shape), (1, 2, 3, 3))
+        self.assertEqual(len(snapshots), 8)
+        self.assertTrue(snapshots[-1].any())
+        for known in snapshots:
+            assert_progressive(known)

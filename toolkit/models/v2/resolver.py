@@ -149,7 +149,7 @@ def repo_id_from_name_or_path(
     if (
         name_or_path
         and not os.path.exists(name_or_path)
-        and not name_or_path.endswith(".safetensors")
+        and not name_or_path.lower().endswith(".safetensors")
         and "/" in name_or_path
     ):
         return name_or_path

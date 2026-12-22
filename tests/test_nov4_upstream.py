@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 import torch
 from diffusers import FlowMatchEulerDiscreteScheduler
-from toolkit.config_modules import GenerateImageConfig, SampleConfig
+from toolkit.config_modules import GenerateImageConfig, ModelConfig, SampleConfig
 from toolkit.dto import DTO
 from toolkit.models.base_model import BaseModel
 from toolkit.sample_sigmas import normalize_sample_sigmas, install_sample_sigma_override
@@ -219,13 +219,16 @@ class PH3Tests(unittest.TestCase):
             time_embed_dim=4, rope_inv_freq_len=1)
         source = MiniMaxH3Transformer(params).to(torch.bfloat16)
         model = object.__new__(PH3ImageModel)
-        model.model_config = SimpleNamespace(quantize=False)
+        model.model_config = ModelConfig(
+            arch=model.arch, name_or_path=model.comfy_repo, quantize=False, dtype="bf16",
+        )
         model.torch_dtype = torch.bfloat16
-        model._resolve_comfy_file = lambda component: 'unused.safetensors'
+        model._resolve_comfy_file = Mock(return_value="unused.safetensors")
         model._transformer_params_for_state = lambda state: params
         model.print_and_status_update = lambda message: None
         with patch('extensions_built_in.diffusion_models.minimax_h3.minimax_h3.load_file', return_value=source.state_dict()):
             restored = model._load_transformer()
+            model._resolve_comfy_file.assert_called_once_with("dit")
             for key, tensor in source.state_dict().items():
                 torch.testing.assert_close(restored.state_dict()[key], tensor)
             model.model_config.quantize = True

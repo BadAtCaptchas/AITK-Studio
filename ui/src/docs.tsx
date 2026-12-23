@@ -189,6 +189,17 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'train.gradient_checkpointing': {
+    title: 'Gradient checkpointing',
+    description: (
+      <>
+        Enabled by default. On supported models, recompute intermediate activations during backward instead of keeping
+        them in GPU memory. This can reduce VRAM usage at the expense of extra compute per training step.
+        <br />
+        Disable only when you have enough spare VRAM; re-enable if training runs out of memory.
+      </>
+    ),
+  },
   'train.train_text_encoder': {
     title: 'Train Text Encoder',
     description: (

@@ -1326,6 +1326,14 @@ export default function SimpleJob({
                       onChange={value => setJobConfig(value, 'config.process[0].train.loss_type')}
                       options={lossOptions}
                     />
+                    <FormGroup label="Training memory">
+                      <Checkbox
+                        label="Gradient checkpointing"
+                        docKey="train.gradient_checkpointing"
+                        checked={processConfig.train.gradient_checkpointing ?? true}
+                        onChange={value => setJobConfig(value, 'config.process[0].train.gradient_checkpointing')}
+                      />
+                    </FormGroup>
                     <FormGroup label="Dataset batching">
                       <Checkbox
                         label="Pool compatible datasets"

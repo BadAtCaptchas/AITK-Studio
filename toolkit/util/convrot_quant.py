@@ -132,9 +132,10 @@ def _cached(cache, key, build):
     return cache[key]
 
 
-def regular_hadamard(rot_size: int, device, dtype=torch.bfloat16) -> torch.Tensor:
-    """The ConvRot rotation: Kronecker powers of the 4x4 regular Hadamard matrix,
-    orthonormal. Symmetric and orthogonal, so it is its own inverse."""
+# Keep the cache outside Dynamo's graph. A cold-cache dict miss and the
+# warm-cache checkpoint recompute must use the same graph.
+@torch.library.custom_op("ostris::regular_hadamard", mutates_args=())
+def _regular_hadamard_op(rot_size: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
     key = (rot_size, str(device), dtype)
 
     def build():
@@ -154,7 +155,21 @@ def regular_hadamard(rot_size: int, device, dtype=torch.bfloat16) -> torch.Tenso
             raise ValueError(f"rot_size {rot_size} is not a power of 4")
         return (h / rot_size**0.5).to(device=device, dtype=dtype)
 
-    return _cached(_hadamard_cache, key, build)
+    # A cache populated during inference must still be usable by autograd.
+    with torch.inference_mode(False):
+        return _cached(_hadamard_cache, key, build)
+
+
+@_regular_hadamard_op.register_fake
+def _regular_hadamard_fake(rot_size: int, device: torch.device, dtype: torch.dtype):
+    return torch.empty((rot_size, rot_size), device=device, dtype=dtype)
+
+
+def regular_hadamard(rot_size: int, device, dtype=torch.bfloat16) -> torch.Tensor:
+    """The ConvRot rotation: orthonormal Kronecker powers of the 4x4 regular Hadamard matrix."""
+    if rot_size < 4 or rot_size & (rot_size - 1) or (rot_size.bit_length() - 1) % 2:
+        raise ValueError(f"rot_size {rot_size} is not a power of 4")
+    return _regular_hadamard_op(rot_size, torch.device(device), dtype)
 
 
 def largest_pow4_divisor(d: int) -> int:

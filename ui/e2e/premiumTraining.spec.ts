@@ -71,6 +71,24 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('combobox', { name: 'Compute', exact: true })).toBeVisible();
 });
 
+test('gradient checkpointing defaults on and explicit changes round-trip through the form and config', async ({ page }) => {
+  const toggle = page.getByRole('switch', { name: 'Gradient checkpointing', exact: true });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  await page.getByRole('tab', { name: 'Config', exact: true }).click();
+  await expect(page.locator('[data-config-editor] textarea.inputarea')).toBeVisible();
+  const config = YAML.parse((await editorSnapshot(page)).text ?? '') as JobConfig;
+  expect(config.config.process[0].train.gradient_checkpointing).toBe(false);
+  await page.getByRole('tab', { name: 'Form', exact: true }).click();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await page.getByRole('tab', { name: 'Config', exact: true }).click();
+  await expect(page.locator('[data-config-editor] textarea.inputarea')).toBeVisible();
+  expect((YAML.parse((await editorSnapshot(page)).text ?? '') as JobConfig).config.process[0].train.gradient_checkpointing).toBe(true);
+});
+
 for (const extension of ['json', 'jsonc']) {
   test(`${extension} imports preserve URLs and literal comment text`, async ({ page }) => {
     const config = structuredClone(defaultJobConfig);

@@ -64,6 +64,9 @@
       "group": "manual",
       "reason": "Legacy suite outside the verified offline CI set. Review model/data requirements, then run individually in the project environment; no broad discovery."
     },
+    "testing.test_convrot_compile": {
+      "group": "runtime"
+    },
     "testing.test_convrot_cuda": {
       "group": "gpu",
       "reason": "Requires a CUDA GPU with ConvRot FP4/INT8 kernels and writable compiler caches; run explicitly on supported hardware."

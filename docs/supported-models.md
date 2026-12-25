@@ -111,6 +111,7 @@ Browse the model integrations included in AITK Studio. Available training modes 
 ## Ostris MGIT
 
 - `model_kwargs.lock_by_group` optionally locks codes in coarse-to-fine groups during both training and sampling. Leave it unset or false for the released preview; enable it only for a tokenizer and checkpoint trained with the matching order. It is not a speed or quality upgrade for existing weights.
+- Experimental repair options: `sample_overwrite_locked` (false by default; true or `temp` for sampling, `argmax` for deterministic replacement) can revisit already locked codes when their probability relative to the best code falls below `sample_overwrite_ratio` (0–1, default 0.01; 1 replaces every locked code). `corrupt_known_chance` (default 0) corrupts a share of known cells during training, with optional `clean_known_loss_weight` and `corrupt_known_loss_weight` (defaults 10 and 1 when corruption is enabled, otherwise 0). Known-cell supervision adds compute and may increase VRAM use. These settings are opt-in; quality and full-checkpoint GPU performance are not validated for the preview.
 
 ## Experimental
 

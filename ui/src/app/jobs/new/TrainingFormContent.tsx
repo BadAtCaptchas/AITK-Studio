@@ -145,7 +145,9 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
   const { workers, status: workerStatus, refreshWorkers } = useWorkers();
   const { gpuData, gpuList, isGPUInfoLoaded, status: gpuStatus, refreshGpuInfo } = useGPUInfo(null, null, workerID);
   const { datasets, status: datasetFetchStatus, refreshDatasets } = useDatasetList({ includeRemote: true });
-  const [showAdvancedView, setShowAdvancedView] = useState(false);
+  const [advancedViewRequested, setShowAdvancedView] = useState(() =>
+    Boolean(restoredDraft && !jobTypeOptions.some(option => option.value === restoredDraft.config.config.process[0].type)),
+  );
   const [handoff, setHandoff] = useState<{ draft: TrainingDraft; baseline: string } | null>(null);
   const continuationWorkspace = workspace === 'continuation';
   const [rawEditorValid, setRawEditorValid] = useState(() => readConfigEditorSession(draftKey)?.valid ?? true);
@@ -155,6 +157,10 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
   const [jobConfig, setJobConfig] = useNestedState<JobConfig>(
     restoredDraft?.config || (continuationWorkspace ? defaultContinuationConfig() : objectCopy(migrateJobConfig(defaultJobConfig))),
   );
+  const trainerValue = jobConfig.config.process[0].type;
+  // Unlisted trainers can keep the raw editor contract without mounting unrelated Form controls.
+  const configOnlyTrainer = !jobTypeOptions.some(option => option.value === trainerValue);
+  const showAdvancedView = advancedViewRequested || configOnlyTrainer;
   const [formRevision, setFormRevision] = useState(0);
   const applyExternalConfig = (config: JobConfig) => {
     const next = continuationWorkspace ? initializeContinuationConfig(config) : config;
@@ -165,6 +171,9 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
       return;
     }
     setJobConfig(next);
+    if (!jobTypeOptions.some(option => option.value === next.config.process[0].type)) {
+      setShowAdvancedView(true);
+    }
     // A complete imported/Config document is already configured. Reset only the
     // Form's derived controls and error boundary; keep raw text and editor state.
     setFormRevision(value => value + 1);
@@ -257,9 +266,11 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
       const defaultDatasetPath = defaultDatasetConfig.folder_path;
       // Use functional updater so we check the *current* state, not a stale closure
       setJobConfig((prev: JobConfig) => {
+        const dsList = prev?.config?.process?.[0]?.datasets;
+        if (!Array.isArray(dsList)) return prev;
         let updated = prev;
-        for (let i = 0; i < prev.config.process[0].datasets.length; i++) {
-          if (prev.config.process[0].datasets[i].folder_path === defaultDatasetPath) {
+        for (let i = 0; i < dsList.length; i++) {
+          if (dsList[i].folder_path === defaultDatasetPath) {
             updated = setNestedValue(updated, datasetOptions[0].value, `config.process[0].datasets[${i}].folder_path`);
             const detectedCaptionExt = normalizeDetectedCaptionExt(datasetOptions[0].detectedCaptionExt);
             if (detectedCaptionExt) {
@@ -569,6 +580,10 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
       });
       return;
     }
+    if (configOnlyTrainer) {
+      setShowAdvancedView(true);
+      return;
+    }
     setFocusTarget(previous => ({ ...message.target, nonce: (previous?.nonce ?? 0) + 1 }));
   };
   const [validatedInput, setValidatedInput] = useState({ jobConfig, workerID, gpuIDs });
@@ -587,7 +602,6 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
     { value: 'local', label: 'Local worker' },
     ...workers.filter(worker => worker.enabled).map(worker => ({ value: worker.id, label: worker.name })),
   ];
-  const trainerValue = `${jobConfig?.config.process[0].type}`;
   const handleJobTypeChange = (value: string) => {
     let next = objectCopy(jobConfig) as JobConfig;
     const currentOption = jobTypeOptions.find(option => option.value === next?.config.process[0].type);
@@ -712,8 +726,8 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
     <>
       <SelectInput placeholder="Compute" value={workerID} disabled={!rawEditorValid || editorLocked}
         onChange={value => { setWorkerID(value); setGpuIDs(null); }} options={workerOptions} />
-      <SelectInput placeholder="Trainer" value={trainerValue} disabled={!rawEditorValid || editorLocked}
-        onChange={handleJobTypeChange} options={jobTypeOptions} />
+      <SelectInput placeholder="Trainer" value={trainerValue} disabled={!rawEditorValid || editorLocked || configOnlyTrainer}
+        onChange={handleJobTypeChange} options={configOnlyTrainer ? [{ value: trainerValue, label: trainerValue }] : jobTypeOptions} />
       <SelectInput placeholder="GPU" value={`${gpuIDs}`} disabled={!rawEditorValid || editorLocked}
         onChange={value => setGpuIDs(value)} options={gpuList.map(gpu => ({ value: `${gpu.index}`, label: `GPU #${gpu.index}` }))} />
     </>
@@ -732,11 +746,12 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
           onKeyDown={event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
+            if (configOnlyTrainer) return;
             const next = event.key === 'Home' ? false : event.key === 'End' ? true : !showAdvancedView;
             setShowAdvancedView(next);
             document.getElementById(next ? 'training-config-tab' : 'training-form-tab')?.focus();
           }}>
-          <button type="button" role="tab" id="training-form-tab" tabIndex={showAdvancedView ? -1 : 0} aria-selected={!showAdvancedView} aria-controls="training-form-view" onClick={() => setShowAdvancedView(false)}>Form</button>
+          <button type="button" role="tab" id="training-form-tab" tabIndex={showAdvancedView ? -1 : 0} aria-selected={!showAdvancedView} aria-controls="training-form-view" disabled={configOnlyTrainer} onClick={() => setShowAdvancedView(false)}>Form</button>
           <button type="button" role="tab" id="training-config-tab" tabIndex={showAdvancedView ? 0 : -1} aria-selected={showAdvancedView} aria-controls="training-config-view" onClick={() => setShowAdvancedView(true)}>Config</button>
         </div>
         <div className={styles.computeControls}>{computeControls}</div>
@@ -769,7 +784,7 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
             </PageNotice>
           </div>
         )}
-        <ErrorBoundary key={formRevision} fallback={<div className="p-6 text-sm text-amber-800 dark:text-amber-300">This configuration requires the Config editor. <button type="button" className="underline" onClick={() => setShowAdvancedView(true)}>Open Config</button></div>}>
+        {!configOnlyTrainer && (<ErrorBoundary key={formRevision} fallback={<div className="p-6 text-sm text-amber-800 dark:text-amber-300">This configuration requires the Config editor. <button type="button" className="underline" onClick={() => setShowAdvancedView(true)}>Open Config</button></div>}>
           <SimpleJob jobConfig={jobConfig} setJobConfig={setJobConfig} readOnly={!rawEditorValid || editorLocked}
             continuation={continuationWorkspace}
             sourcePanel={continuationWorkspace ? <ContinuationSourceEditor config={jobConfig} setConfig={setJobConfig} datasets={datasetOptions} workerID={workerID} disabled={!rawEditorValid || editorLocked || !!runId} /> : undefined}
@@ -781,11 +796,16 @@ function TrainingFormEditor({ draftKey, initialDraft, workspace }: { draftKey: s
             migrationModelOptions={continuationWorkspace ? groupModelOptions(modelArchs.filter(model => ['krea2', 'krea2:turbo'].includes(model.name))) : migrationId ? migrationOptions : undefined}
             onMigrationModelChange={continuationWorkspace ? (arch, modelPath) => modelPath === undefined
               ? setJobConfig(changeContinuationBase(jobConfig, arch)) : setJobConfig(modelPath, 'config.process[0].model.name_or_path') : migrationId ? changeMigrationModel : undefined} />
-        </ErrorBoundary>
+        </ErrorBoundary>)}
       </div>
       <div id="training-config-view" role="tabpanel" aria-labelledby="training-config-tab" hidden={!showAdvancedView} className={`${styles.view} ${styles.configView}`}>
         <div className={styles.mobileCompute}>{computeControls}</div>
         {migrationNotice}
+        {configOnlyTrainer && (
+          <div className="px-4 py-2" role="status">
+            <PageNotice tone="info" title="This trainer does not have a Form editor.">Edit the configuration below.</PageNotice>
+          </div>
+        )}
         {saveError && <div className="px-4 py-3"><PageNotice tone="danger" title="Could not save job">{saveError} <button type="button" className="underline" onClick={() => void saveJob()}>Retry</button></PageNotice></div>}
         <div className="min-h-0 flex-1">
           <AdvancedConfigEditor config={jobConfig} setConfig={applyExternalConfig} transformOnParse={transformAdvancedConfig}

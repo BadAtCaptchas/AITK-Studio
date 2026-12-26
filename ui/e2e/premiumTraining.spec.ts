@@ -108,6 +108,57 @@ for (const extension of ['json', 'jsonc']) {
   });
 }
 
+for (const source of ['import', 'edit', 'clone', 'raw'] as const) {
+  test(`unlisted trainer from ${source} opens Config without mounting Form controls`, async ({ page }) => {
+    const config = structuredClone(defaultJobConfig);
+    config.config.name = 'custom_trainer_fixture';
+    config.config.process[0].type = 'custom_trainer';
+    config.config.process[0].datasets[0].folder_path = 'fixture/custom-dataset';
+    if (source === 'import') {
+      await page.locator('input[type="file"][accept=".yaml,.yml,.json,.jsonc"]').setInputFiles({
+        name: 'custom.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(config)),
+      });
+    } else if (source === 'raw') {
+      await page.getByRole('tab', { name: 'Config', exact: true }).click();
+      await pasteEditorText(page, YAML.stringify(config));
+    } else {
+      await page.route('**/api/jobs?*', route => {
+        if (new URL(route.request().url()).searchParams.get('id') !== 'custom-source') return route.continue();
+        return route.fulfill({ json: { job_type: 'train', job_config: JSON.stringify(config), gpu_ids: '0', worker_id: 'local' } });
+      });
+      await page.goto(`/jobs/new?${source === 'edit' ? 'id' : 'cloneId'}=custom-source`);
+    }
+    const formTab = page.getByRole('tab', { name: 'Form', exact: true });
+    const configTab = page.getByRole('tab', { name: 'Config', exact: true });
+    await expect(configTab).toHaveAttribute('aria-selected', 'true');
+    await expect(formTab).toBeDisabled();
+    await expect(page.getByText('This trainer does not have a Form editor.')).toBeVisible();
+    await expect(page.getByLabel('Training name', { exact: true })).toHaveCount(0);
+    await expect(page.locator('[data-config-editor] textarea.inputarea')).toBeVisible();
+    const loaded = YAML.parse((await editorSnapshot(page)).text ?? '') as JobConfig;
+    expect(loaded.config.process[0].type).toBe('custom_trainer');
+    expect(loaded.config.process[0].datasets[0].folder_path).toBe('fixture/custom-dataset');
+    expect(loaded.config.name).toBe(source === 'clone' ? 'custom_trainer_fixture_copy' : 'custom_trainer_fixture');
+    await configTab.focus();
+    await page.keyboard.press('Home');
+    await expect(configTab).toHaveAttribute('aria-selected', 'true');
+
+    // Raw configuration remains structurally validated. Correcting the trainer
+    // restores the Form without rewriting the user's dataset.
+    const invalid = structuredClone(loaded);
+    Reflect.deleteProperty(invalid.config.process[0], 'datasets');
+    await pasteEditorText(page, YAML.stringify(invalid));
+    await expect(page.getByText('Config needs a training name, model, training settings, samples, and datasets with resolutions.', { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: source === 'edit' ? 'Update Job' : 'Create Job', exact: true })).toBeDisabled();
+    loaded.config.process[0].type = 'diffusion_trainer';
+    await pasteEditorText(page, YAML.stringify(loaded));
+    await expect(formTab).toBeEnabled();
+    await formTab.click();
+    await expect(page.getByLabel('Training name', { exact: true })).toHaveValue(loaded.config.name);
+    await expect(page.getByRole('tab', { name: 'Form', exact: true })).toHaveAttribute('aria-selected', 'true');
+  });
+}
+
 test('correcting a Config-only structure restores the Form editor', async ({ page }) => {
   await page.getByRole('tab', { name: 'Config', exact: true }).click();
   await expect(page.locator('[data-config-editor] textarea.inputarea')).toBeVisible();

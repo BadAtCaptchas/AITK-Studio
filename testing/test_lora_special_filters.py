@@ -164,6 +164,24 @@ class Linear4bit(torch.nn.Linear):
     pass
 
 
+class QLinear(torch.nn.Module):
+    """Quantized-style linear whose lazy weight must not be materialized for discovery."""
+    def __init__(self):
+        super().__init__()
+        self.in_features = self.out_features = 4
+        self.register_parameter("bias", None)
+        self.register_buffer("packed_weight", torch.ones(4, 4, dtype=torch.int8))
+        self.weight_reads = 0
+
+    @property
+    def weight(self):
+        self.weight_reads += 1
+        raise AssertionError("LoRA discovery accessed a lazy quantized weight")
+
+    def forward(self, x):
+        return torch.nn.functional.linear(x, self.packed_weight.to(x))
+
+
 class Ideogram4Transformer(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -274,6 +292,15 @@ class LoRASpecialFilterTest(unittest.TestCase):
 
         network.merge_out()
         self.assertFalse(network.is_merged_in)
+
+    def test_quantized_weight_property_not_materialized_during_lora_attachment(self):
+        transformer = ZImageTransformer2DModel()
+        projection = QLinear()
+        transformer.layers[0]["proj"] = projection
+        network = self._build_network(unet=transformer)
+        self.assertEqual(len(network.get_all_modules()), 1)
+        self.assertEqual(projection.weight_reads, 0)
+        self.assertFalse(network.can_merge_in)
 
     def test_ostris_linear_uses_logical_size_for_parameter_threshold(self):
         transformer = ZImageTransformer2DModel(quantized=True)

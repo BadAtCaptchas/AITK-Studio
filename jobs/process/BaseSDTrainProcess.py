@@ -1650,67 +1650,69 @@ class BaseSDTrainProcess(BaseTrainProcess):
 
         return noise
 
+    def prepare_training_prompts(self, batch: 'DataLoaderBatchDTO'):
+        prompts = batch.get_caption_list()
+        file_items = list(batch.file_items)
+        is_reg_list = batch.get_is_reg_list()
+
+        if self.train_config.short_and_long_captions and not any(is_reg_list):
+            # dont do this with regs. No point
+
+            # double batch and add short captions to the end
+            prompts = prompts + batch.get_caption_short_list()
+            is_reg_list = is_reg_list + is_reg_list
+            file_items = file_items + file_items
+        if self.model_config.refiner_name_or_path is not None and self.train_config.train_unet:
+            prompts = prompts + prompts
+            is_reg_list = is_reg_list + is_reg_list
+            file_items = file_items + file_items
+
+        conditioned_prompts = []
+
+        for prompt, is_reg, item in zip(prompts, is_reg_list, file_items):
+            if item.role == 'source_preservation':
+                conditioned_prompts.append(prompt)
+                continue
+
+            # make sure the embedding is in the prompts
+            if self.embedding is not None:
+                prompt = self.embedding.inject_embedding_to_prompt(
+                    prompt,
+                    expand_token=True,
+                    add_if_not_present=not is_reg,
+                )
+
+            if self.adapter and isinstance(self.adapter, ClipVisionAdapter):
+                prompt = self.adapter.inject_trigger_into_prompt(
+                    prompt,
+                    expand_token=True,
+                    add_if_not_present=not is_reg,
+                )
+
+            # A dataset override replaces the global trigger for this row.
+            if item.trigger_word is not None:
+                prompt = self.sd.inject_trigger_into_prompt(
+                    prompt,
+                    trigger=item.trigger_word,
+                    add_if_not_present=item.add_trigger_if_missing,
+                )
+
+            if not is_reg and self.train_config.prompt_saturation_chance > 0.0:
+                # do random prompt saturation by expanding the prompt to hit at least 77 tokens
+                if random.random() < self.train_config.prompt_saturation_chance:
+                    est_num_tokens = len(prompt.split(' '))
+                    if est_num_tokens < 77:
+                        num_repeats = int(77 / est_num_tokens) + 1
+                        prompt = ', '.join([prompt] * num_repeats)
+
+            conditioned_prompts.append(prompt)
+        return conditioned_prompts
+
     def process_general_training_batch(self, batch: 'DataLoaderBatchDTO'):
         with torch.no_grad():
             with self.timer('prepare_prompt'):
-                prompts = batch.get_caption_list()
-                is_reg_list = batch.get_is_reg_list()
-
-                is_any_reg = any([is_reg for is_reg in is_reg_list])
-
-                do_double = self.train_config.short_and_long_captions and not is_any_reg
-
-                if self.train_config.short_and_long_captions and do_double:
-                    # dont do this with regs. No point
-
-                    # double batch and add short captions to the end
-                    prompts = prompts + batch.get_caption_short_list()
-                    is_reg_list = is_reg_list + is_reg_list
-                if self.model_config.refiner_name_or_path is not None and self.train_config.train_unet:
-                    prompts = prompts + prompts
-                    is_reg_list = is_reg_list + is_reg_list
-
-                conditioned_prompts = []
-
-                for prompt, is_reg in zip(prompts, is_reg_list):
-
-                    if all(getattr(item, 'role', 'training') == 'source_preservation' for item in batch.file_items):
-                        conditioned_prompts.append(prompt)
-                        continue
-
-                    # make sure the embedding is in the prompts
-                    if self.embedding is not None:
-                        prompt = self.embedding.inject_embedding_to_prompt(
-                            prompt,
-                            expand_token=True,
-                            add_if_not_present=not is_reg,
-                        )
-
-                    if self.adapter and isinstance(self.adapter, ClipVisionAdapter):
-                        prompt = self.adapter.inject_trigger_into_prompt(
-                            prompt,
-                            expand_token=True,
-                            add_if_not_present=not is_reg,
-                        )
-
-                    # make sure trigger is in the prompts if not a regularization run
-                    if self.trigger_word is not None:
-                        prompt = self.sd.inject_trigger_into_prompt(
-                            prompt,
-                            trigger=self.trigger_word,
-                            add_if_not_present=not is_reg,
-                        )
-
-                    if not is_reg and self.train_config.prompt_saturation_chance > 0.0:
-                        # do random prompt saturation by expanding the prompt to hit at least 77 tokens
-                        if random.random() < self.train_config.prompt_saturation_chance:
-                            est_num_tokens = len(prompt.split(' '))
-                            if est_num_tokens < 77:
-                                num_repeats = int(77 / est_num_tokens) + 1
-                                prompt = ', '.join([prompt] * num_repeats)
-
-
-                    conditioned_prompts.append(prompt)
+                conditioned_prompts = self.prepare_training_prompts(batch)
+                do_double = self.train_config.short_and_long_captions and not any(batch.get_is_reg_list())
 
             with self.timer('prepare_latents'):
                 dtype = get_torch_dtype(self.train_config.dtype)

@@ -73,7 +73,7 @@ class TrainingProcessContractTests(unittest.TestCase):
                     process._record_monitor_metric = lambda key, value: metrics.update({key: float(value)})
                     process._record_tensor_stats = lambda key, value: stats.update({key: value.clone()})
                 clean = torch.ones(1, 4, 3, 4, 4)
-                batch = SimpleNamespace(latents=clean, tensor=None, file_items=[SimpleNamespace()],
+                batch = SimpleNamespace(latents=clean, tensor=None, file_items=[SimpleNamespace(role='training', trigger_word=None)],
                     unconditional_tensor=None, unconditional_latents=None, mask_tensor=None,
                     unaugmented_tensor=None, control_tensor=None,
                     get_caption_list=lambda: ['caption'], get_is_reg_list=lambda: [False])

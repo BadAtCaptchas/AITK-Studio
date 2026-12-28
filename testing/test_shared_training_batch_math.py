@@ -24,6 +24,9 @@ def make_batch(size=2):
     for i in range(size):
         row = make_file_item()
         row.is_reg = row.prior_reg = False
+        row.trigger_word = None
+        row.add_trigger_if_missing = False
+        row.role = 'training'
         row.network_weight = 0.5 + i
         row.caption = f'caption {i}'
         row.caption_short = f'short {i}'
@@ -111,12 +114,13 @@ def make_forward_trainer(single, *, cached=True, doubled=False, **config):
     trainer.batch_negative_prompt = None
     trainer.is_caching_text_embeddings = False
     trainer.do_prior_prediction = trainer.do_guided_loss = trainer.do_long_prompts = False
-    trainer.cached_trigger_embeds = None
+    trainer.cached_trigger_embeds = {}
     trainer.cached_blank_embeds = PromptEmbeds(torch.zeros(1, 3, 2))
     trainer._should_record_monitor_metrics = lambda: False
     trainer.get_batch_prompt_kwargs = lambda batch: {'source_ids': [row.caption for row in batch.file_items]}
     trainer.encoded = []
     trainer.seen = []
+    trainer.conditioning_rows = []
 
     def encode(prompts, *args, **kwargs):
         trainer.encoded.append((list(prompts), kwargs['source_ids']))
@@ -147,6 +151,7 @@ def make_forward_trainer(single, *, cached=True, doubled=False, **config):
         assert batch.extra_values.shape[0] == len(batch.loss_multiplier_list) == size
         assert len(trainer.network.multiplier) == size
         trainer.seen.append(([row.caption for row in batch.file_items], list(trainer.network.multiplier)))
+        trainer.conditioning_rows.extend(conditional_embeds.text_embeds[:, 0, 0].tolist())
         scale = torch.tensor(trainer.network.multiplier)[:, None, None, None]
         batch.audio_target = batch.audio_latents
         batch.audio_pred = batch.audio_target + parameter * 0.25
@@ -279,6 +284,24 @@ class SingleItemForwardTests(unittest.TestCase):
                                 if not cached:
                                     self.assertTrue(all(len(prompts) == len(sources) == 1 for prompts, sources in trainer.encoded))
                         torch.testing.assert_close(outcomes[0], outcomes[1])
+
+    def test_unloaded_encoder_uses_each_rows_trigger_with_doubled_captions(self):
+        for doubled in (False, True):
+            for single in (False, True):
+                if doubled and not single:
+                    # Existing synthetic process helper doubles latent, but not full-batch DTO metadata.
+                    continue
+                trainer, _ = make_forward_trainer(single, cached=True, doubled=doubled)
+                batch = make_batch(3)
+                batch.prompt_embeds = None
+                trainer.cached_trigger_embeds = {
+                    'alpha': PromptEmbeds(torch.full((1, 3, 2), 11.0)),
+                    'beta': PromptEmbeds(torch.full((1, 3, 2), 22.0)),
+                }
+                for row, word, add in zip(batch.file_items, ['alpha', 'beta', 'alpha'], [True, True, False]):
+                    row.trigger_word, row.add_trigger_if_missing = word, add
+                trainer.train_single_accumulation(batch)
+                self.assertEqual(trainer.conditioning_rows, [11., 22., 0.] * (2 if doubled else 1))
 
     def test_doubled_captions_select_correct_original_rows_and_mean_reduction(self):
         trainer, parameter = make_forward_trainer(True, doubled=True)

@@ -37,7 +37,7 @@ class MingTrainerTests(unittest.TestCase):
         trainer._record_monitor_metric = lambda *args: None
         trainer.additional_logs = OrderedDict()
         clean = torch.randn(1, 4, 3, 4, 4)
-        batch = SimpleNamespace(latents=clean, tensor=None, file_items=[SimpleNamespace()],
+        batch = SimpleNamespace(latents=clean, tensor=None, file_items=[SimpleNamespace(role='training', trigger_word=None)],
             unconditional_tensor=None, unconditional_latents=None, mask_tensor=None,
             unaugmented_tensor=None, control_tensor=torch.rand(1, 4, 32, 32),
             loss_multiplier_list=[1.0], audio_pred=None, audio_target=None,

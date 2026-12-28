@@ -512,7 +512,8 @@ class LoRASpecialNetwork(ToolkitNetworkMixin, LoRANetwork):
                         is_conv_1x1 = is_conv and _is_unit_kernel(child_module.kernel_size)
                         is_leaf_with_weight = len(list(child_module.children())) == 0 and (
                             getattr(child_module, 'is_ostris_quantized', False)
-                            or isinstance(getattr(child_module, 'weight', None), torch.nn.Parameter)
+                            # Read registered parameters directly; a packed weight property can dequantize.
+                            or isinstance(child_module._parameters.get('weight'), torch.nn.Parameter)
                         )
 
                         lora_name = [prefix, name, child_name]

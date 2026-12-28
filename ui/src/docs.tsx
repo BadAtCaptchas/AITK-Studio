@@ -44,6 +44,11 @@ const docs: { [key: string]: ConfigDoc } = {
         word.
         <br />
         <br />
+        A dataset-specific trigger overrides this global trigger for that dataset. Non-regularization captions receive
+        the effective trigger automatically. Regularization captions receive it automatically only if the dataset has
+        its own trigger; an inherited trigger only replaces explicit placeholders.
+        <br />
+        <br />
         Trigger words will not automatically be added to your test prompts, so you will need to either add your trigger
         word manually or use the
         <code>{'[trigger]'}</code> placeholder in your test prompts as well.
@@ -57,6 +62,18 @@ const docs: { [key: string]: ConfigDoc } = {
         The name of a diffusers repo on Huggingface or the local path to the base model you want to train from. The
         folder needs to be in diffusers format for most models. For some models, such as SDXL and SD1, you can put the
         path to an all in one safetensors checkpoint here.
+      </>
+    ),
+  },
+  'datasets.trigger_word': {
+    title: 'Dataset trigger word',
+    description: (
+      <>
+        Optional: Override the global trigger for this dataset, including regularization datasets. Leave blank to
+        inherit the global trigger. Captions replace <code>{'[trigger]'}</code> with the effective trigger and
+        add it if missing, except regularization datasets with an inherited trigger. Caption dropout retains an
+        automatically added trigger. Sample prompts still use the global placeholder; type the dataset trigger directly
+        in sample prompts.
       </>
     ),
   },

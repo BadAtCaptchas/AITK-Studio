@@ -1346,6 +1346,10 @@ class DatasetConfig:
         self.default_caption: str = kwargs.get('default_caption', None)
         # trigger word for just this dataset
         self.trigger_word: str = kwargs.get('trigger_word', None)
+        if isinstance(self.trigger_word, str) and not self.trigger_word.strip():
+            self.trigger_word = None
+        # Keep explicit overrides distinct from global fallback, including for regularization.
+        self.has_own_trigger_word = bool(self.trigger_word)
         # Caption and embedding-cache code reads these even when preservation is off.
         self.diff_output_preservation: bool = kwargs.get('diff_output_preservation', False)
         self.diff_output_preservation_class: str = kwargs.get('diff_output_preservation_class', '')

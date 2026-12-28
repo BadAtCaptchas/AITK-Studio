@@ -20,6 +20,36 @@ from toolkit.lora_continuation import (inspect_lora, load_strict, validate_targe
 
 
 class ContinuationTests(unittest.TestCase):
+    def test_quantized_lora_discovery_does_not_materialize_lazy_weights(self):
+        class QLinear(torch.nn.Module):
+            def __init__(self, dense):
+                super().__init__()
+                self.in_features, self.out_features = dense.in_features, dense.out_features
+                self.register_parameter('bias', None)
+                self.register_buffer('packed', torch.ones_like(dense.weight, dtype=torch.int8))
+                self.weight_reads = 0
+
+            @property
+            def weight(self):
+                self.weight_reads += 1
+                raise AssertionError('Discovery must not dequantize a packed weight')
+
+            def forward(self, x):
+                return torch.nn.functional.linear(x, self.packed.to(x))
+
+        model = SingleStreamDiT(tiny_config())
+        projection = QLinear(model.blocks[0].attn.wq)
+        model.blocks[0].attn.wq = projection
+        config = NetworkConfig(type='lora', linear=2, linear_alpha=2, transformer_only=False)
+        net = LoRASpecialNetwork(text_encoder=None, unet=model, lora_dim=2, alpha=2,
+            train_unet=True, train_text_encoder=False, network_config=config,
+            is_transformer=True, transformer_only=False, base_model=holder(),
+            target_lin_modules=['SingleStreamDiT'], only_if_contains=['blocks.0.attn.wq'])
+        matching = [module for module in net.get_all_modules() if module.orig_module_ref() is projection]
+        self.assertEqual(len(matching), 1)
+        self.assertEqual(projection.weight_reads, 0)
+        self.assertFalse(matching[0].can_merge_in)
+
     def test_metadata_publication_is_atomic_and_no_replace(self):
         from toolkit.continuation_assets import pin_json
         path = Path(self.tmp.name) / 'metadata.json'

@@ -71,6 +71,44 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('combobox', { name: 'Compute', exact: true })).toBeVisible();
 });
 
+test('dataset trigger overrides inherit, round-trip and clear independently', async ({ page }) => {
+  const config = structuredClone(defaultJobConfig);
+  config.config.process[0].trigger_word = 'globaltoken';
+  config.config.process[0].datasets[0].trigger_word = 'alphatoken';
+  config.config.process[0].datasets.push({
+    ...structuredClone(config.config.process[0].datasets[0]),
+    trigger_word: undefined,
+    is_reg: true,
+  });
+  await page.locator('input[type="file"][accept=".yaml,.yml,.json,.jsonc"]').setInputFiles({
+    name: 'triggers.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(config)),
+  });
+  const sections = page.locator('details').filter({ has: page.getByText('Repeats, captions, caching & augmentation', { exact: true }) });
+  await expect(sections).toHaveCount(2);
+  for (const section of await sections.all()) {
+    if ((await section.getAttribute('open')) === null) await section.locator('summary').click();
+  }
+  const overrides = page.getByLabel('Dataset trigger word', { exact: true });
+  await expect(overrides.nth(0)).toHaveValue('alphatoken');
+  await expect(overrides.nth(1)).toHaveValue('');
+  await expect(overrides.nth(1)).toHaveAttribute('placeholder', 'globaltoken');
+  await overrides.nth(0).fill('');
+  await overrides.nth(1).fill('betatoken');
+  await page.getByRole('tab', { name: 'Config', exact: true }).click();
+  await expect(page.locator('[data-config-editor] textarea.inputarea')).toBeVisible();
+  const roundTrip = (YAML.parse((await editorSnapshot(page)).text ?? '') as JobConfig).config.process[0];
+  expect(roundTrip.trigger_word).toBe('globaltoken');
+  expect(roundTrip.datasets[0].trigger_word ?? '').toBe('');
+  expect(roundTrip.datasets[1].trigger_word).toBe('betatoken');
+  expect(roundTrip.datasets[1].is_reg).toBe(true);
+  await page.getByRole('tab', { name: 'Form', exact: true }).click();
+  for (const section of await sections.all()) {
+    if ((await section.getAttribute('open')) === null) await section.locator('summary').click();
+  }
+  await expect(overrides.nth(0)).toHaveValue('');
+  await expect(overrides.nth(1)).toHaveValue('betatoken');
+});
+
 test('gradient checkpointing defaults on and explicit changes round-trip through the form and config', async ({ page }) => {
   const toggle = page.getByRole('switch', { name: 'Gradient checkpointing', exact: true });
   await expect(toggle).toBeChecked();

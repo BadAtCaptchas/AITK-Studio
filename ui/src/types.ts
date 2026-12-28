@@ -352,6 +352,7 @@ export interface SaveConfig {
 
 export interface DatasetConfig {
   role?: 'training' | 'source_preservation';
+  trigger_word?: string | null;
   folder_path: string;
   mask_path: string | null;
   mask_min_value: number;

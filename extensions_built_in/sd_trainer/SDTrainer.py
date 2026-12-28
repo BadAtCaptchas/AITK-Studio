@@ -85,7 +85,7 @@ class SDTrainer(BaseSDTrainProcess):
         #     self.scaler._unscale_grads_ = _unscale_grads_replacer
 
         self.cached_blank_embeds: Optional[PromptEmbeds] = None
-        self.cached_trigger_embeds: Optional[PromptEmbeds] = None
+        self.cached_trigger_embeds: dict[str, PromptEmbeds] = {}
         self.diff_output_preservation_embeds: Optional[PromptEmbeds] = None
 
         self.dfe: Optional[DiffusionFeatureExtractor] = None
@@ -509,8 +509,11 @@ class SDTrainer(BaseSDTrainProcess):
                 # cache embeddings
                 self.sd.text_encoder_to(self.device_torch)
                 self.cached_blank_embeds = self.encode_static_prompt("")
-                if self.trigger_word is not None:
-                    self.cached_trigger_embeds = self.encode_static_prompt(self.trigger_word)
+                self.cached_trigger_embeds = {}
+                for dataset in self.dataset_configs:
+                    trigger = dataset.trigger_word
+                    if dataset.role != 'source_preservation' and trigger and trigger not in self.cached_trigger_embeds:
+                        self.cached_trigger_embeds[trigger] = self.encode_static_prompt(trigger)
                 if self.train_config.diff_output_preservation:
                     self.diff_output_preservation_embeds = self.sd.encode_prompt(self.train_config.diff_output_preservation_class)
 
@@ -1978,6 +1981,16 @@ class SDTrainer(BaseSDTrainProcess):
                 self._checked_backward(loss)
         return loss.detach()
 
+    def prepare_preservation_prompts(self, prompts, batch: DataLoaderBatchDTO):
+        """Replace the effective trigger associated with each prompt's source row."""
+        result = []
+        for idx, prompt in enumerate(prompts):
+            trigger = batch.file_items[idx % len(batch.file_items)].trigger_word
+            if trigger:
+                prompt = prompt.replace(trigger, self.train_config.diff_output_preservation_class)
+            result.append(prompt)
+        return result
+
     def train_single_accumulation(self, batch: DataLoaderBatchDTO):
         if getattr(self.sd, 'is_llm', False):
             return self.train_llm_accumulation(batch)
@@ -2305,16 +2318,14 @@ class SDTrainer(BaseSDTrainProcess):
                                     self.device_torch, dtype=dtype
                                 )
                             else:
-                                embeds_to_use = self.cached_blank_embeds.clone().detach().to(
-                                    self.device_torch, dtype=dtype
-                                )
-                                if self.cached_trigger_embeds is not None and not is_reg:
-                                    embeds_to_use = self.cached_trigger_embeds.clone().detach().to(
-                                        self.device_torch, dtype=dtype
-                                    )
-                                conditional_embeds = concat_prompt_embeds(
-                                    [embeds_to_use] * noisy_latents.shape[0]
-                                )
+                                embeds_to_use = []
+                                for idx in range(noisy_latents.shape[0]):
+                                    item = batch.file_items[idx % len(batch.file_items)]
+                                    item_embeds = self.cached_blank_embeds
+                                    if item.add_trigger_if_missing:
+                                        item_embeds = self.cached_trigger_embeds.get(item.trigger_word, item_embeds)
+                                    embeds_to_use.append(item_embeds.clone().detach().to(self.device_torch, dtype=dtype))
+                                conditional_embeds = concat_prompt_embeds(embeds_to_use)
                             if self.train_config.do_cfg:
                                 unconditional_embeds = self.cached_blank_embeds.clone().detach().to(
                                     self.device_torch, dtype=dtype
@@ -2387,10 +2398,8 @@ class SDTrainer(BaseSDTrainProcess):
                                     self.adapter.is_unconditional_run = False
 
                             if self.train_config.diff_output_preservation:
-                                dop_prompts = [p.replace(self.trigger_word, self.train_config.diff_output_preservation_class) for p in conditioned_prompts]
-                                dop_prompts_2 = None
-                                if prompt_2 is not None:
-                                    dop_prompts_2 = [p.replace(self.trigger_word, self.train_config.diff_output_preservation_class) for p in prompt_2]
+                                dop_prompts = self.prepare_preservation_prompts(conditioned_prompts, batch)
+                                dop_prompts_2 = self.prepare_preservation_prompts(prompt_2, batch) if prompt_2 is not None else None
                                 self.diff_output_preservation_embeds = self.sd.encode_prompt(
                                     dop_prompts, dop_prompts_2,
                                     dropout_prob=self.train_config.prompt_dropout_prob,

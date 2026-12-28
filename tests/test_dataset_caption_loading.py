@@ -12,7 +12,10 @@ from PIL import Image
 from toolkit.config_modules import DatasetConfig
 from toolkit.data_loader import get_dataloader_from_datasets
 from toolkit.data_transfer_object.data_loader import FileItemDTO
-from toolkit.prompt_utils import PromptEmbeds
+from toolkit.prompt_utils import PromptEmbeds, inject_trigger_into_prompt
+from jobs.process.BaseSDTrainProcess import BaseSDTrainProcess
+from extensions_built_in.sd_trainer.SDTrainer import SDTrainer
+from toolkit.config_modules import TrainConfig
 
 
 class DatasetCaptionLoadingTests(unittest.TestCase):
@@ -80,6 +83,82 @@ class DatasetCaptionLoadingTests(unittest.TestCase):
         self.assertEqual(item.caption, self.caption)
         self.assertEqual(item.caption_dop, "a red plant")
         self.assertNotEqual(item.get_text_embedding_path(), item.get_dop_text_embedding_path())
+
+    def test_per_dataset_trigger_override_live_cache_dropout_and_regularization(self):
+        trainer = BaseSDTrainProcess.__new__(BaseSDTrainProcess)
+        trainer.trigger_word = 'globaltoken'
+        trainer.train_config = TrainConfig()
+        trainer.model_config = SimpleNamespace(refiner_name_or_path=None)
+        trainer.embedding = trainer.adapter = None
+        trainer.sd = SimpleNamespace(inject_trigger_into_prompt=inject_trigger_into_prompt)
+        for own, regularization, expected in [
+            (None, False, 'globaltoken'),
+            ('localtoken', False, 'localtoken'),
+            (None, True, ''),
+            ('localtoken', True, 'localtoken'),
+            ('   ', False, 'globaltoken'),
+        ]:
+            with self.subTest(own=own, reg=regularization):
+                config = self.config(trigger_word=own, is_reg=regularization, cache_text_embeddings=True)
+                if config.trigger_word is None:
+                    config.trigger_word = trainer.trigger_word
+                item = FileItemDTO(path=str(self.path), dataset_config=config)
+                item.load_caption()
+                batch = SimpleNamespace(file_items=[item], get_caption_list=lambda item=item: [item.caption],
+                                        get_is_reg_list=lambda regularization=regularization: [regularization])
+                live = trainer.prepare_training_prompts(batch)[0]
+                expected_full = f'{expected} {self.caption}' if expected else self.caption
+                self.assertEqual(item.caption, expected_full)
+                self.assertEqual(live, expected_full)
+                cached_dropout = item.get_dropout_caption()
+                batch.get_caption_list = lambda: ['']
+                self.assertEqual(trainer.prepare_training_prompts(batch)[0], cached_dropout)
+                self.assertEqual(cached_dropout.strip(), expected)
+                # Regularization still replaces explicit placeholders with inherited trigger.
+                item.raw_caption = '[trigger] object'
+                self.assertEqual(item.get_caption(), f'{config.trigger_word} object')
+
+    def test_trigger_mapping_survives_doubled_captions_and_preserves_source_rows(self):
+        trainer = BaseSDTrainProcess.__new__(BaseSDTrainProcess)
+        trainer.trigger_word = 'globaltoken'
+        trainer.train_config = TrainConfig(short_and_long_captions=True)
+        trainer.model_config = SimpleNamespace(refiner_name_or_path=None)
+        trainer.embedding = trainer.adapter = None
+        trainer.sd = SimpleNamespace(inject_trigger_into_prompt=inject_trigger_into_prompt)
+        items = [self.item(trigger_word='alpha'), self.item(trigger_word='beta'), self.item(role='source_preservation')]
+        batch = SimpleNamespace(file_items=items, get_caption_list=lambda: ['long'] * 3,
+                                get_caption_short_list=lambda: ['short'] * 3, get_is_reg_list=lambda: [False]*3)
+        self.assertEqual(trainer.prepare_training_prompts(batch),
+                         ['alpha long', 'beta long', 'long', 'alpha short', 'beta short', 'short'])
+
+    def test_preservation_replaces_only_each_rows_effective_trigger(self):
+        trainer = SDTrainer.__new__(SDTrainer)
+        trainer.train_config = TrainConfig(diff_output_preservation_class='class')
+        items = [self.item(trigger_word='alpha'), self.item(trigger_word='beta'), self.item()]
+        batch = SimpleNamespace(file_items=items)
+        prompts = ['alpha beta', 'beta alpha', 'no trigger'] * 2
+        expected = ['class beta', 'class alpha', 'no trigger'] * 2
+        self.assertEqual(trainer.prepare_preservation_prompts(prompts, batch), expected)
+        selected = SimpleNamespace(file_items=[items[1]])
+        self.assertEqual(trainer.prepare_preservation_prompts(['beta alpha'], selected), ['class alpha'])
+
+    def test_trigger_changes_invalidate_cache_and_same_trigger_reuses_cache(self):
+        config = self.config(cache_text_embeddings=True, is_reg=True, trigger_word='alpha',
+                             caption_dropout_rate=1.)
+        encoder = self.encoder()
+        first = next(iter(get_dataloader_from_datasets([config], batch_size=1, sd=encoder)))
+        self.assertEqual(first.file_items[0].get_dropout_caption().strip(), 'alpha')
+        first_path = first.file_items[0].get_blank_text_embedding_path()
+        encoder.encode_prompt.reset_mock()
+        same = next(iter(get_dataloader_from_datasets([config], batch_size=1, sd=encoder)))
+        encoder.encode_prompt.assert_not_called()
+        self.assertEqual(same.file_items[0].get_blank_text_embedding_path(), first_path)
+        config = self.config(cache_text_embeddings=True, is_reg=True, trigger_word='betatoken',
+                             caption_dropout_rate=1.)
+        changed = next(iter(get_dataloader_from_datasets([config], batch_size=1, sd=encoder)))
+        self.assertNotEqual(changed.file_items[0].get_blank_text_embedding_path(), first_path)
+        self.assertEqual(changed.prompt_embeds.text_embeds[0, 0, 0].item(),
+                         float(len(changed.file_items[0].get_dropout_caption())))
 
     def test_empty_caption_override_has_its_own_cache_key(self):
         item = self.item(cache_text_embeddings=True)

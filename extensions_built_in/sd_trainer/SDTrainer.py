@@ -87,13 +87,13 @@ class SDTrainer(BaseSDTrainProcess):
         self.cached_blank_embeds: Optional[PromptEmbeds] = None
         self.cached_trigger_embeds: dict[str, PromptEmbeds] = {}
         self.diff_output_preservation_embeds: Optional[PromptEmbeds] = None
+        self.cached_dop_class_embeds: Optional[PromptEmbeds] = None
 
         self.dfe: Optional[DiffusionFeatureExtractor] = None
         self.unconditional_embeds = None
 
         if self.train_config.diff_output_preservation:
-            if self.trigger_word is None:
-                raise ValueError("diff_output_preservation requires a trigger_word to be set")
+            self.validate_preservation_triggers()
             if self.network_config is None:
                 raise ValueError("diff_output_preservation requires a network to be set")
             if self.train_config.train_text_encoder:
@@ -515,7 +515,7 @@ class SDTrainer(BaseSDTrainProcess):
                     if dataset.role != 'source_preservation' and trigger and trigger not in self.cached_trigger_embeds:
                         self.cached_trigger_embeds[trigger] = self.encode_static_prompt(trigger)
                 if self.train_config.diff_output_preservation:
-                    self.diff_output_preservation_embeds = self.sd.encode_prompt(self.train_config.diff_output_preservation_class)
+                    self.cached_dop_class_embeds = self.encode_static_prompt(self.train_config.diff_output_preservation_class)
 
                 self.cache_all_sample_prompts()
 
@@ -1981,6 +1981,40 @@ class SDTrainer(BaseSDTrainProcess):
                 self._checked_backward(loss)
         return loss.detach()
 
+    def validate_preservation_triggers(self):
+        training_datasets = [d for d in self.dataset_configs if d.role == 'training' and not d.is_reg]
+        if not training_datasets or any(not d.trigger_word for d in training_datasets):
+            raise ValueError("diff_output_preservation requires a trigger word for every training dataset")
+
+    def prepare_unloaded_prompt_batch(self, batch: DataLoaderBatchDTO, batch_size: int, dtype):
+        """Gather each row's cached trigger (and matching preservation target)."""
+        source_size = len(batch.file_items)
+        if source_size == 0 or batch_size <= 0 or batch_size % source_size:
+            raise ValueError("Unloaded prompt batch does not align with source rows")
+        conditional_rows = []
+        preservation_rows = []
+        for idx in range(batch_size):
+            item = batch.file_items[idx % source_size]
+            uses_trigger = item.add_trigger_if_missing and bool(item.trigger_word)
+            if uses_trigger:
+                if item.trigger_word not in self.cached_trigger_embeds:
+                    raise RuntimeError("Missing cached embedding for a dataset trigger word")
+                item_embeds = self.cached_trigger_embeds[item.trigger_word]
+            else:
+                item_embeds = self.cached_blank_embeds
+            conditional_rows.append(item_embeds.clone().detach().to(self.device_torch, dtype=dtype))
+            if self.train_config.diff_output_preservation:
+                target = self.cached_dop_class_embeds if uses_trigger else self.cached_blank_embeds
+                if target is None:
+                    raise RuntimeError("Missing cached preservation embedding")
+                preservation_rows.append(target.clone().detach().to(self.device_torch, dtype=dtype))
+
+        padding_side = getattr(self.sd, 'te_padding_side', 'right')
+        conditional = concat_prompt_embeds(conditional_rows, padding_side=padding_side)
+        if preservation_rows:
+            self.diff_output_preservation_embeds = concat_prompt_embeds(preservation_rows, padding_side=padding_side)
+        return conditional
+
     def prepare_preservation_prompts(self, prompts, batch: DataLoaderBatchDTO):
         """Replace the effective trigger associated with each prompt's source row."""
         result = []
@@ -2318,14 +2352,7 @@ class SDTrainer(BaseSDTrainProcess):
                                     self.device_torch, dtype=dtype
                                 )
                             else:
-                                embeds_to_use = []
-                                for idx in range(noisy_latents.shape[0]):
-                                    item = batch.file_items[idx % len(batch.file_items)]
-                                    item_embeds = self.cached_blank_embeds
-                                    if item.add_trigger_if_missing:
-                                        item_embeds = self.cached_trigger_embeds.get(item.trigger_word, item_embeds)
-                                    embeds_to_use.append(item_embeds.clone().detach().to(self.device_torch, dtype=dtype))
-                                conditional_embeds = concat_prompt_embeds(embeds_to_use)
+                                conditional_embeds = self.prepare_unloaded_prompt_batch(batch, noisy_latents.shape[0], dtype)
                             if self.train_config.do_cfg:
                                 unconditional_embeds = self.cached_blank_embeds.clone().detach().to(
                                     self.device_torch, dtype=dtype

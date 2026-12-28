@@ -983,7 +983,7 @@ class BaseModel:
             text_embeddings = concat_prompt_embeds([
                 unconditional_embeddings,  # negative embedding
                 conditional_embeddings,  # positive embedding
-            ])
+            ], padding_side=getattr(self, 'te_padding_side', 'right'))
         elif text_embeddings is None and conditional_embeddings is not None:
             # not doing cfg
             text_embeddings = conditional_embeddings

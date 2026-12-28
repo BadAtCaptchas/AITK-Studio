@@ -34,7 +34,21 @@ const {
   queueComfyPrompt,
   runIdeogramComfyPreflight,
   workflowFromHistoryEntry,
+  triggerWordsFromJobConfig,
 } = require('../dist/src/server/externalComfy.js');
+
+test('job LoRA discovery uses effective dataset triggers instead of adding an unused global trigger', () => {
+  const config = (datasets) => ({ config: { process: [{ trigger_word: 'global', datasets }] } });
+  assert.deepEqual(triggerWordsFromJobConfig(config([
+    { trigger_word: 'alpha' }, { trigger_word: 'beta', is_reg: true },
+    { is_reg: true }, { trigger_word: 'hidden', role: 'source_preservation' },
+    { trigger_word: 'alpha' },
+  ])), ['alpha', 'beta']);
+  assert.deepEqual(triggerWordsFromJobConfig(config([{}, { trigger_word: '  ' }, { trigger_word: 'local' }])),
+    ['global', 'local']);
+  assert.deepEqual(triggerWordsFromJobConfig(config(undefined)), ['global']);
+  assert.deepEqual(triggerWordsFromJobConfig(null), []);
+});
 
 function responseJson(value, status = 200) {
   return new Response(JSON.stringify(value), {

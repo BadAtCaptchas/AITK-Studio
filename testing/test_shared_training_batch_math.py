@@ -303,6 +303,59 @@ class SingleItemForwardTests(unittest.TestCase):
                 trainer.train_single_accumulation(batch)
                 self.assertEqual(trainer.conditioning_rows, [11., 22., 0.] * (2 if doubled else 1))
 
+    def test_model_cfg_concat_uses_requested_padding_side(self):
+        from toolkit.models.base_model import BaseModel
+        from toolkit.prompt_utils import concat_prompt_embeds
+        model = BaseModel.__new__(BaseModel)
+        model.te_padding_side = 'left'
+        negative = PromptEmbeds(torch.ones(1, 1, 2), attention_mask=torch.ones(1, 1))
+        positive = PromptEmbeds(torch.ones(1, 3, 2) * 2, attention_mask=torch.ones(1, 3))
+        class StopBeforeScheduler(Exception):
+            pass
+
+        def observe(rows, *, padding_side):
+            combined = concat_prompt_embeds(rows, padding_side=padding_side)
+            self.assertEqual(combined.attention_mask.tolist(), [[0., 0., 1.], [1., 1., 1.]])
+            self.assertEqual(combined.text_embeds[:, :, 0].tolist(), [[0., 0., 1.], [2., 2., 2.]])
+            raise StopBeforeScheduler
+
+        with mock.patch('toolkit.models.base_model.concat_prompt_embeds', side_effect=observe):
+            with self.assertRaises(StopBeforeScheduler):
+                model.predict_noise(latents=torch.zeros(1, 4, 2, 2),
+                                    conditional_embeddings=positive, unconditional_embeddings=negative,
+                                    timestep=torch.tensor([500]))
+
+    def test_unloaded_variable_length_triggers_respect_padding_and_dop_row_targets(self):
+        trainer = make_loss_trainer(diff_output_preservation=True)
+        trainer.sd.te_padding_side = 'left'
+
+        def embeds(value, length):
+            return PromptEmbeds(torch.full((1, length, 2), float(value)),
+                                attention_mask=torch.ones(1, length, dtype=torch.long))
+
+        trainer.cached_blank_embeds = embeds(3, 1)
+        trainer.cached_trigger_embeds = {'alpha': embeds(11, 2), 'beta': embeds(22, 4)}
+        trainer.cached_dop_class_embeds = embeds(33, 3)
+        batch = make_batch(3)
+        for row, trigger, use in zip(batch.file_items, ['alpha', 'beta', 'alpha'], [True, True, False]):
+            row.trigger_word, row.add_trigger_if_missing = trigger, use
+        result = trainer.prepare_unloaded_prompt_batch(batch, 6, torch.float32)
+        self.assertEqual(result.text_embeds[:, :, 0].tolist(),
+                         [[0., 0., 11., 11.], [22.] * 4, [0., 0., 0., 3.]] * 2)
+        self.assertEqual(result.attention_mask.tolist(), [[0, 0, 1, 1], [1]*4, [0, 0, 0, 1]] * 2)
+        self.assertEqual(trainer.diff_output_preservation_embeds.text_embeds[:, :, 0].tolist(),
+                         [[33.] * 3, [33.] * 3, [0., 0., 3.]] * 2)
+        # Repeated calls must use the original cached class embedding, not the previous batch.
+        selected = batch.select_item(2)
+        trainer.prepare_unloaded_prompt_batch(selected, 1, torch.float32)
+        self.assertEqual(trainer.diff_output_preservation_embeds.text_embeds.flatten().tolist(), [3., 3.])
+        self.assertEqual(trainer.cached_dop_class_embeds.text_embeds.shape[0], 1)
+        with self.assertRaisesRegex(ValueError, 'align with source rows'):
+            trainer.prepare_unloaded_prompt_batch(batch, 4, torch.float32)
+        batch.file_items[0].trigger_word = 'missing'
+        with self.assertRaisesRegex(RuntimeError, 'Missing cached'):
+            trainer.prepare_unloaded_prompt_batch(batch, 3, torch.float32)
+
     def test_doubled_captions_select_correct_original_rows_and_mean_reduction(self):
         trainer, parameter = make_forward_trainer(True, doubled=True)
         actual = trainer.train_single_accumulation(make_batch())

@@ -1346,6 +1346,8 @@ class DatasetConfig:
         self.default_caption: str = kwargs.get('default_caption', None)
         # trigger word for just this dataset
         self.trigger_word: str = kwargs.get('trigger_word', None)
+        if self.trigger_word is not None and not isinstance(self.trigger_word, str):
+            raise ValueError('Dataset trigger_word must be a string or null')
         if isinstance(self.trigger_word, str) and not self.trigger_word.strip():
             self.trigger_word = None
         # Keep explicit overrides distinct from global fallback, including for regularization.

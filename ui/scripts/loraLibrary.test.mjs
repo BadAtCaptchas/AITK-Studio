@@ -4,11 +4,29 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { findDuplicateUploadedLoraPath } from '../dist/src/server/loraLibrary.js';
+import { findDuplicateUploadedLoraPath, extractTriggerWordsFromMetadata, readSafetensorsMetadata } from '../dist/src/server/loraLibrary.js';
 
 function makeTempRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'aitk-lora-library-'));
 }
+
+test('exported multiple per-dataset trigger tags survive safetensors metadata parsing', async () => {
+  const root = makeTempRoot();
+  try {
+    const filename = path.join(root, 'triggers.safetensors');
+    const json = JSON.stringify({
+      __metadata__: { ss_tag_frequency: JSON.stringify({ '1_alpha': { alpha: 1 }, '1_beta': { beta: 1 } }) },
+      sample: { dtype: 'F32', shape: [1], data_offsets: [0, 4] },
+    });
+    const header = Buffer.from(json.padEnd(Math.ceil(Buffer.byteLength(json) / 8) * 8, ' '));
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64LE(BigInt(header.length));
+    fs.writeFileSync(filename, Buffer.concat([length, header, Buffer.alloc(4)]));
+    assert.deepEqual(extractTriggerWordsFromMetadata(await readSafetensorsMetadata(filename)), ['alpha', 'beta']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('duplicate LoRA lookup reuses an identical existing upload', async () => {
   const root = makeTempRoot();

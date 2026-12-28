@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, PropertyMock
 from concurrent.futures import ThreadPoolExecutor
 
 import torch
@@ -49,6 +49,25 @@ class ContinuationTests(unittest.TestCase):
         self.assertEqual(len(matching), 1)
         self.assertEqual(projection.weight_reads, 0)
         self.assertFalse(matching[0].can_merge_in)
+
+    def test_real_int8_embedding_remains_packed_during_lora_discovery(self):
+        from toolkit.util.comfy_quant_import import Int8Embedding
+        model = SingleStreamDiT(tiny_config())
+        packed = Int8Embedding(torch.arange(24, dtype=torch.int8).reshape(6, 4),
+                               torch.ones(6), torch.float32)
+        model.extra_lookup = packed
+        expected = packed(torch.tensor([1, 4])).clone()
+        config = NetworkConfig(type='lora', linear=2, linear_alpha=2, transformer_only=False, all_layers=True)
+        with patch.object(Int8Embedding, 'weight', new_callable=PropertyMock,
+                          side_effect=AssertionError('Full int8 embedding table was materialized')) as weight:
+            net = LoRASpecialNetwork(text_encoder=None, unet=model, lora_dim=2, alpha=2,
+                train_unet=True, train_text_encoder=False, network_config=config,
+                is_transformer=True, transformer_only=False, base_model=holder(),
+                target_lin_modules=['SingleStreamDiT'])
+            weight.assert_not_called()
+        self.assertTrue(net.get_all_modules())
+        self.assertFalse(any(module.orig_module_ref() is packed for module in net.get_all_modules()))
+        torch.testing.assert_close(packed(torch.tensor([1, 4])), expected)
 
     def test_metadata_publication_is_atomic_and_no_replace(self):
         from toolkit.continuation_assets import pin_json

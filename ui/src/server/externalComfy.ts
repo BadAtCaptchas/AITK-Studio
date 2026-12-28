@@ -149,6 +149,19 @@ function isLoraTrainingJob(jobConfig: any) {
   return LORA_JOB_TYPES.has(networkType);
 }
 
+export function triggerWordsFromJobConfig(jobConfig: any): string[] {
+  const process = jobConfig?.config?.process?.[0];
+  const globalWords = splitTriggerWords(process?.trigger_word);
+  if (!Array.isArray(process?.datasets) || process.datasets.length === 0) return globalWords;
+  const words: string[] = [];
+  for (const dataset of process.datasets) {
+    if (!dataset || dataset.role === 'source_preservation') continue;
+    const ownWords = splitTriggerWords(dataset.trigger_word);
+    words.push(...(ownWords.length ? ownWords : dataset.is_reg ? [] : globalWords));
+  }
+  return mergeTriggerWords(words);
+}
+
 async function getSafeJobFolder(trainingRoot: string, jobName: string) {
   const root = await fs.promises.realpath(trainingRoot).catch(() => null);
   if (!root) return null;
@@ -180,7 +193,7 @@ export async function listToolkitLoras(): Promise<ToolkitLoraSummary[]> {
       const metadata = await readSafetensorsMetadata(filePath);
       const triggerWords = mergeTriggerWords(
         extractTriggerWordsFromMetadata(metadata),
-        splitTriggerWords(jobConfig?.config?.process?.[0]?.trigger_word),
+        triggerWordsFromJobConfig(jobConfig),
       );
       loras.push({
         id: `${job.id}:${entry.name}`,

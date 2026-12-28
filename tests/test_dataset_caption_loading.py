@@ -142,6 +142,52 @@ class DatasetCaptionLoadingTests(unittest.TestCase):
         selected = SimpleNamespace(file_items=[items[1]])
         self.assertEqual(trainer.prepare_preservation_prompts(['beta alpha'], selected), ['class alpha'])
 
+    def test_preservation_accepts_dataset_only_triggers_and_rejects_missing_or_invalid(self):
+        trainer = SDTrainer.__new__(SDTrainer)
+        trainer.trigger_word = None
+        trainer.dataset_configs = [self.config(trigger_word='alpha'), self.config(trigger_word='beta'),
+                                   self.config(is_reg=True)]
+        trainer.validate_preservation_triggers()
+        trainer.dataset_configs.append(self.config())
+        with self.assertRaisesRegex(ValueError, 'every training dataset'):
+            trainer.validate_preservation_triggers()
+        for invalid in (123, ['alpha'], {'word': 'alpha'}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'string or null'):
+                self.config(trigger_word=invalid)
+
+    def test_effective_training_trigger_metadata_omits_unused_global_and_source(self):
+        process = BaseSDTrainProcess.__new__(BaseSDTrainProcess)
+        process.trigger_word = 'global'
+        inherited_reg = self.config(is_reg=True)
+        inherited_reg.trigger_word = process.trigger_word
+        process.dataset_configs = [
+            self.config(trigger_word='alpha'), self.config(trigger_word='beta', is_reg=True),
+            inherited_reg, self.config(trigger_word='alpha'), self.config(role='source_preservation', trigger_word='hidden'),
+        ]
+        self.assertEqual(process.effective_training_trigger_words(), ['alpha', 'beta'])
+        inherited = self.config()
+        inherited.trigger_word = process.trigger_word
+        process.dataset_configs.append(inherited)
+        self.assertEqual(process.effective_training_trigger_words(), ['alpha', 'beta', 'global'])
+        process.get_training_info = lambda: {'step': 1}
+        process.sd = SimpleNamespace(get_base_model_version=lambda: 'test')
+        process.model_config = SimpleNamespace(name_or_path='test/model', model_kwargs={}, is_xl=False,
+                                               is_flux=False, is_lumina2=False, is_v3=False)
+        process.job = SimpleNamespace(name='fixture')
+        process.network_config = None
+        metadata = {}
+        process.add_meta = metadata.update
+        process.update_training_metadata()
+        self.assertEqual(metadata['ss_tag_frequency'], {
+            '1_alpha': {'alpha': 1}, '1_beta': {'beta': 1}, '1_global': {'global': 1},
+        })
+        process.save_root = self.temp_dir.name
+        readme = process._generate_readme('test/fixture')
+        self.assertIn('instance_prompt: alpha', readme)
+        self.assertIn('`alpha`, `beta`, `global`', readme)
+        process.dataset_configs = []
+        self.assertEqual(process.effective_training_trigger_words(), ['global'])
+
     def test_trigger_changes_invalidate_cache_and_same_trigger_reuses_cache(self):
         config = self.config(cache_text_embeddings=True, is_reg=True, trigger_word='alpha',
                              caption_dropout_rate=1.)

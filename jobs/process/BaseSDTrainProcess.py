@@ -230,6 +230,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
         self.data_loader: Union[DataLoader, None] = None
         self.data_loader_reg: Union[DataLoader, None] = None
         self.trigger_word = self.get_conf('trigger_word', None)
+        if self.trigger_word is not None and not isinstance(self.trigger_word, str):
+            raise ValueError('trigger_word must be a string or null')
+        if isinstance(self.trigger_word, str) and not self.trigger_word.strip():
+            self.trigger_word = None
 
         self.guidance_config: Union[GuidanceConfig, None] = None
         guidance_config_raw = self.get_conf('guidance', None)
@@ -605,6 +609,18 @@ class BaseSDTrainProcess(BaseTrainProcess):
             if self.ema is not None:
                 self.ema.train()
 
+    def effective_training_trigger_words(self):
+        """Return automatic triggers that actually apply to the configured datasets."""
+        datasets = getattr(self, 'dataset_configs', None)
+        if not datasets:
+            trigger = getattr(self, 'trigger_word', None)
+            return [trigger] if trigger else []
+        return list(dict.fromkeys(
+            dataset.trigger_word for dataset in datasets
+            if dataset.role == 'training' and dataset.trigger_word
+            and (not dataset.is_reg or dataset.has_own_trigger_word)
+        ))
+
     def update_training_metadata(self):
         o_dict = OrderedDict({
             "training_info": self.get_training_info()
@@ -629,13 +645,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
             authenlora = getattr(authenlora, "module", authenlora)
             o_dict['aitk_watermark'] = authenlora.get_public_metadata()
 
-        if self.trigger_word is not None:
-            # just so auto1111 will pick it up
-            o_dict['ss_tag_frequency'] = {
-                f"1_{self.trigger_word}": {
-                    f"{self.trigger_word}": 1
-                }
-            }
+        trigger_words = self.effective_training_trigger_words()
+        if trigger_words:
+            # Keep the legacy format for consumers such as AUTOMATIC1111.
+            o_dict['ss_tag_frequency'] = {f"1_{word}": {word: 1} for word in trigger_words}
 
         self.add_meta(o_dict)
 
@@ -3948,7 +3961,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
         # Gather model info
         license_name = license_link = ""
         base_model = self.model_config.name_or_path
-        instance_prompt = self.trigger_word if hasattr(self, "trigger_word") else None
+        trigger_words = self.effective_training_trigger_words()
+        instance_prompt = trigger_words[0] if trigger_words else None
         if base_model == "black-forest-labs/FLUX.1-schnell":
             license = "apache-2.0"
         elif base_model == "black-forest-labs/FLUX.1-dev":
@@ -4030,7 +4044,7 @@ Model trained with [AI Toolkit by Ostris](https://github.com/ostris/ai-toolkit)
 
 ## Trigger words
 
-{"You should use `" + instance_prompt + "` to trigger the image generation." if instance_prompt else "No trigger words defined."}
+{"Use the appropriate trigger word: " + ", ".join(f"`{word}`" for word in trigger_words) + "." if trigger_words else "No trigger words defined."}
 
 ## Download model and use it with ComfyUI, AUTOMATIC1111, SD.Next, Invoke AI, etc.
 

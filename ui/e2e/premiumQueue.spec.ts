@@ -1,6 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { defaultJobConfig } from '../src/app/jobs/new/jobConfig';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 let sessionCookies: Awaited<ReturnType<BrowserContext['cookies']>> = [];
@@ -652,4 +652,59 @@ test('queue remains usable in both themes across desktop, tablet, mobile and ref
       await context.close();
     }
   }
+});
+
+test('history shows local folder sizes, sorts loaded sizes and keeps real queue order', async ({ page }) => {
+  await mockQueue(page);
+  const batches: string[][] = [];
+  await page.route('**/api/jobs/sizes?*', route => {
+    const ids = new URL(route.request().url()).searchParams.getAll('id');
+    batches.push(ids);
+    const sizes = Object.fromEntries(ids.map(id => [id, id === 'history_04' ? 4096 : id === 'history_02' ? 2048 : null]));
+    return route.fulfill({ json: { sizes } });
+  });
+  await page.goto('/jobs');
+  await expect(page.getByRole('button', { name: 'Inspect style_flux_v2', exact: true })).toBeVisible();
+  await expect.poll(() => batches.length).toBeGreaterThan(0);
+  expect(batches.flat()).not.toContain('remote_run');
+  await page.getByRole('button', { name: /^History/ }).click();
+  await expect(page.locator('[data-queue-row="history_04"] [data-queue-size]')).toHaveText('4.0 KiB');
+  await page.getByLabel('Sort history').selectOption('size-largest');
+  await expect(page.locator('[data-queue-row]').first()).toHaveAttribute('data-queue-row', 'history_04');
+  await page.getByLabel('Sort history').selectOption('size-smallest');
+  await expect(page.locator('[data-queue-row]').first()).toHaveAttribute('data-queue-row', 'history_02');
+  expect(batches.every(ids => ids.length <= 50)).toBeTruthy();
+  await page.getByRole('button', { name: /^Queue/ }).click();
+  const lane = page.locator('[data-queue-row]').filter({ has: page.getByRole('button', { name: 'Inspect portrait_flux_v3', exact: true }) });
+  await expect(lane).toBeVisible();
+  const ids = await page.locator('[data-queue-row]').evaluateAll(rows => rows.map(row => row.getAttribute('data-queue-row')));
+  expect(ids.indexOf('style_flux_v2')).toBeLessThan(ids.indexOf('material_study'));
+});
+
+test('real job sizes endpoint uses persisted storage key and invalidates deleted checkpoints', async ({ page }) => {
+  const headers = { authorization: 'Bearer browser-fixture-local-only' };
+  const settings = await page.request.get('/api/settings', { headers });
+  expect(settings.ok()).toBeTruthy();
+  const { TRAINING_FOLDER: trainingRoot } = await settings.json();
+  expect(String(trainingRoot)).toContain('aitk-browser-fixture-');
+  const created = await page.request.post('/api/jobs', {
+    headers,
+    data: { name: 'size-endpoint-fixture', gpu_ids: '0', worker_id: 'local', job_config: defaultJobConfig },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const job = await created.json();
+  expect(job.storage_key).toMatch(/^job-/);
+  const folder = path.join(trainingRoot, job.storage_key);
+  await mkdir(folder, { recursive: true });
+  const checkpoint = path.join(folder, 'fixture.safetensors');
+  await writeFile(checkpoint, Buffer.alloc(4096));
+  const url = '/api/jobs/sizes?id=' + encodeURIComponent(job.id);
+  await expect.poll(async () => {
+    const response = await page.request.get(url, { headers });
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).sizes[job.id];
+  }).toBe(4096);
+  const removed = await page.request.post('/api/files/delete', { headers, data: { filePath: checkpoint } });
+  expect(removed.ok(), await removed.text()).toBeTruthy();
+  await expect.poll(async () => (await (await page.request.get(url, { headers })).json()).sizes[job.id]).toBe(0);
 });

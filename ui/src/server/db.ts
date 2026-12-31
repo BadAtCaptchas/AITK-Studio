@@ -1087,6 +1087,7 @@ export const db = {
     async list(
       options: {
         job_type?: string | null;
+        ids?: string[];
         status?: string | string[];
         gpu_ids?: string;
         worker_id?: string;
@@ -1098,6 +1099,7 @@ export const db = {
       if (isMongoProvider()) {
         const mongo = await getMongoDb();
         const filter: Document = {};
+        if (options.ids) filter.id = { $in: options.ids };
         if (options.job_type) filter.job_type = options.job_type;
         if (options.gpu_ids) filter.gpu_ids = options.gpu_ids;
         if (options.worker_id) filter.worker_id = options.worker_id;
@@ -1114,6 +1116,7 @@ export const db = {
       }
 
       const where: Prisma.JobWhereInput = {};
+      if (options.ids) where.id = { in: options.ids };
       if (options.job_type) where.job_type = options.job_type;
       if (options.gpu_ids) where.gpu_ids = options.gpu_ids;
       if (options.worker_id) where.worker_id = options.worker_id;

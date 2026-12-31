@@ -78,6 +78,33 @@ class Mlp(nn.Module):
         return x
 
 
+class SwiGLU(nn.Module):
+    """Gated feed-forward layer used by the g14 vision tower."""
+
+    def __init__(
+        self,
+        in_features: int,
+        hidden_features: Optional[int] = None,
+        out_features: Optional[int] = None,
+        act_layer: Optional[Callable[..., nn.Module]] = None,
+        drop: float = 0.0,
+        bias: bool = True,
+    ) -> None:
+        super().__init__()
+        out_features = out_features or in_features
+        hidden_features = hidden_features or in_features
+        hidden_features = (int(hidden_features * 2 / 3) + 7) // 8 * 8
+        self.w12 = nn.Linear(in_features, 2 * hidden_features, bias=bias)
+        self.w3 = nn.Linear(hidden_features, out_features, bias=bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        gate, value = self.w12(x).chunk(2, dim=-1)
+        return self.w3(F.silu(gate) * value)
+
+
+_FFN_LAYERS = {"mlp": Mlp, "swiglu": SwiGLU}
+
+
 def _make_2tuple(x):
     if isinstance(x, tuple):
         assert len(x) == 2
@@ -296,7 +323,7 @@ class VisionTransformer(nn.Module):
             else None
         )
 
-        if ffn_layer != "mlp":
+        if ffn_layer not in _FFN_LAYERS:
             raise NotImplementedError(
                 f"ffn_layer={ffn_layer!r} not supported in local port"
             )
@@ -313,7 +340,7 @@ class VisionTransformer(nn.Module):
                     ffn_bias=ffn_bias,
                     drop_path=dpr[i],
                     norm_layer=norm_layer,
-                    ffn_layer=Mlp,
+                    ffn_layer=_FFN_LAYERS[ffn_layer],
                     init_values=init_values,
                 )
                 for i in range(depth)
@@ -503,7 +530,14 @@ def _vit_so400m(patch_size: int = 14, **kwargs) -> VisionTransformer:
     )
 
 
-_VISION_BUILDERS = {"vit_base": _vit_base, "vit_so400m": _vit_so400m}
+def _vit_giant2(patch_size: int = 14, **kwargs) -> VisionTransformer:
+    return VisionTransformer(
+        patch_size=patch_size, embed_dim=1536, depth=40, num_heads=24,
+        mlp_ratio=4, num_register_tokens=1, **kwargs,
+    )
+
+
+_VISION_BUILDERS = {"vit_base": _vit_base, "vit_so400m": _vit_so400m, "vit_giant2": _vit_giant2}
 
 
 # ───────────────────────────── DPT heads ───────────────────────────────────
@@ -1006,10 +1040,13 @@ def _infer_vision_config(state: dict[str, torch.Tensor]) -> dict:
     if not blocks or blocks != set(range(len(blocks))):
         raise ValueError("TIPSv2 blocks must be contiguous and start at zero")
     depth = len(blocks)
-    vision_fn = {(768, 12): "vit_base", (1152, 27): "vit_so400m"}.get((width, depth))
+    vision_fn = {(768, 12): "vit_base", (1152, 27): "vit_so400m", (1536, 40): "vit_giant2"}.get((width, depth))
     if vision_fn is None:
         raise NotImplementedError(f"Unsupported TIPSv2 vision width {width}, depth {depth}")
-    return {"vision_fn": vision_fn, "patch_size": patch[2], "img_size": side * patch[2]}
+    config = {"vision_fn": vision_fn, "patch_size": patch[2], "img_size": side * patch[2]}
+    if "vision_encoder.blocks.0.mlp.w12.weight" in state:
+        config["ffn_layer"] = "swiglu"
+    return config
 
 
 class TIPSv2VisionModel(nn.Module):
@@ -1078,13 +1115,16 @@ class TIPSv2VisionModel(nn.Module):
     ) -> "TIPSv2VisionModel":
         """Load vision safetensors without relying on changing Hub config layouts.
 
+        Accepts a Hub repository or a local safetensors file.
         Architecture inference is restricted to the audited local builders. The
         separate DPT loader continues to use its pinned backbone and head files.
         """
         from huggingface_hub import hf_hub_download
         from safetensors.torch import load_file
 
-        ckpt = hf_hub_download(model_id, TIPS2_WEIGHT_FILENAME, cache_dir=cache_dir)
+        ckpt = str(model_id) if str(model_id).lower().endswith(".safetensors") else hf_hub_download(
+            model_id, TIPS2_WEIGHT_FILENAME, cache_dir=cache_dir
+        )
         state = load_file(ckpt)
         state = {k: v for k, v in state.items() if k.startswith("vision_encoder.")}
         if not state:

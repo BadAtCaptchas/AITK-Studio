@@ -3,6 +3,7 @@ import path from 'path';
 import { isLayeredImageAssetPath } from '@/domain/layeredImages';
 import { DATASET_CAPTION_SIDECAR_EXTENSIONS } from '@/server/captionFiles';
 import { readJsonCommand, withCommandBoundary } from '@/server/commandInput';
+import { clearFolderSizeForFile } from '@/server/folderSizes';
 import { invalidateDatasetListingForPath } from '@/server/datasetListing';
 import { isDatasetRootCaptionEntry } from '@/server/datasetRootCaption';
 import { DOWNLOAD_CONTENT_TYPES } from '@/server/fileServing';
@@ -128,6 +129,7 @@ async function postCommand(request: Request) {
     }
 
     await fs.promises.unlink(resolvedFilePath);
+    if (insideTraining) clearFolderSizeForFile(resolvedFilePath);
     if (insideDataset) {
       invalidateDatasetListingForPath(resolvedFilePath);
     }

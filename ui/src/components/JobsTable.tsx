@@ -4,6 +4,8 @@ import Link from '@/navigation/Link';
 import { CgSpinner } from 'react-icons/cg';
 import { ArrowRight, List, Loader2, Pause, Play, RefreshCw, Search } from 'lucide-react';
 import useJobsList from '@/hooks/useJobsList';
+import useJobSizes from '@/hooks/useJobSizes';
+import { formatJobBytes, formatJobAge } from '@/utils/tableSort';
 import UniversalTable, { TableColumn } from '@/components/UniversalTable';
 import type { Job, Queue } from '@/types';
 import JobActionBar from './JobActionBar';
@@ -203,6 +205,8 @@ export default function JobsTable({
     reloadInterval: 5000,
     job_type,
   });
+  const fullList = variant !== 'dashboard' && !onlyActive;
+  const sizes = useJobSizes(jobs, fullList);
   const { queues, status: queueStatus, freshness: queueFreshness, refreshQueues } = useQueueList(variant === 'dashboard' ? 5000 : null);
   const { gpuList, isGPUInfoLoaded } = useGPUInfo();
   const { workers, status: workerStatus, refreshWorkers } = useWorkers();
@@ -232,6 +236,7 @@ export default function JobsTable({
     {
       title: 'Name',
       key: 'name',
+      sortValue: row => jobDisplayTitle(row).title,
       render: row => {
         const { prefix, title } = jobDisplayTitle(row);
         const jobHref = jobDetailHref(row);
@@ -251,6 +256,8 @@ export default function JobsTable({
     {
       title: 'Steps',
       key: 'steps',
+      firstSortDirection: 'desc',
+      sortValue: row => row.job_type === 'train' ? row.step : null,
       className: 'w-40',
       render: row => {
         if (row.job_type !== 'train') return <span className="text-gray-600">-</span>;
@@ -265,9 +272,37 @@ export default function JobsTable({
         );
       },
     },
+    ...(fullList ? ([
+      {
+        title: 'Local size',
+        key: 'size',
+        firstSortDirection: 'desc',
+        sortValue: row => row.worker_id && row.worker_id !== 'local' ? null : sizes[row.id],
+        render: row => {
+          if (row.worker_id && row.worker_id !== 'local') return <span title="Remote disk size not available">—</span>;
+          const size = sizes[row.id];
+          return <span title={size === null ? 'Folder missing or unreadable' : size === undefined ? 'Size not yet available' : 'Cached local output bytes'}>
+            {typeof size === 'number' ? formatJobBytes(size) : size === null ? '—' : '…'}
+          </span>;
+        },
+        className: 'whitespace-nowrap',
+      },
+      {
+        title: 'Last updated',
+        key: 'updated_at',
+        firstSortDirection: 'desc',
+        sortValue: row => new Date(row.updated_at).getTime(),
+        render: row => {
+          const date = new Date(row.updated_at);
+          return <span title={date.toLocaleString()}>{formatJobAge(date)}</span>;
+        },
+        className: 'whitespace-nowrap',
+      },
+    ] as TableColumn[]) : []),
     {
       title: 'Worker',
       key: 'worker_id',
+      sortValue: row => row.worker_id === 'local' ? 'Local' : workers.find(worker => worker.id === row.worker_id)?.name || 'Remote',
       className: 'whitespace-nowrap',
       render: row => {
         if (row.worker_id === 'local') return <span>Local</span>;
@@ -277,17 +312,20 @@ export default function JobsTable({
     {
       title: 'GPU',
       key: 'gpu_ids',
+      sortValue: row => row.gpu_ids || null,
       className: 'whitespace-nowrap',
     },
     {
       title: 'Status',
       key: 'status',
+      sortValue: row => row.status || null,
       className: 'whitespace-nowrap',
       render: row => <StatusBadge status={row.status} />,
     },
     {
       title: 'Info',
       key: 'info',
+      sortValue: row => row.info || null,
       className: 'max-w-xs truncate',
       render: row =>
         row.comfy_install_progress ? (
@@ -484,6 +522,7 @@ export default function JobsTable({
         <div className="text-xs text-gray-500">
           {filteredJobs.length} of {jobs.length} jobs shown
           {onlyActive ? ' (active only)' : ''}
+          {fullList && hasMore ? ' · Sorting loaded jobs only' : ''}
         </div>
         <label className="relative block w-full sm:w-72">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
@@ -546,6 +585,7 @@ export default function JobsTable({
             </div>
             <UniversalTable
               columns={columns}
+              sortable={fullList}
               rows={group.jobs}
               isLoading={isLoading}
               onRefresh={refresh}
@@ -568,6 +608,8 @@ export default function JobsTable({
           </div>
           <UniversalTable
             columns={columns}
+            sortable={fullList}
+            defaultSort={{ key: 'updated_at', direction: 'desc' }}
             rows={jobsDict['idle'].jobs}
             isLoading={isLoading}
             onRefresh={refresh}

@@ -1,6 +1,6 @@
 export const QUEUE_TABS = ['active', 'history', 'failed', 'all'] as const;
 export type QueueTab = (typeof QUEUE_TABS)[number];
-export const QUEUE_SORTS = ['newest', 'oldest', 'name'] as const;
+export const QUEUE_SORTS = ['newest', 'oldest', 'name', 'size-largest', 'size-smallest', 'steps', 'status'] as const;
 export type QueueSort = (typeof QUEUE_SORTS)[number];
 
 export interface QueueWorkspaceState {

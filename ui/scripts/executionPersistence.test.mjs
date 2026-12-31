@@ -34,6 +34,9 @@ test('real SQLite adapter fences concurrent starts and stale exits and persists 
       job_config: '{}',
       status: 'queued',
     });
+    assert.deepEqual((await db.jobs.list({ ids: [job.id, 'missing'], worker_id: 'local' })).map(row => row.id), [job.id]);
+    assert.deepEqual(await db.jobs.list({ ids: [] }), []);
+    assert.deepEqual(await db.jobs.list({ ids: [job.id], worker_id: 'absent' }), []);
     const stoppedOwner = await claimJobAttempt(stoppedJob);
     await db.jobs.update(stoppedJob.id, { stop: true, return_to_queue: true, status: 'stopping' });
     await finishObservedJobProcess(stoppedOwner, 'error', 'stopped');

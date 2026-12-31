@@ -32,6 +32,10 @@ test(
           db.jobs.create({ name: 'fixture-' + i, gpu_ids: '0', job_config: '{}', status: 'queued' }),
         ),
       );
+      const selected = await db.jobs.list({ ids: [jobs[0].id, jobs[3].id, 'missing'], worker_id: 'local' });
+      assert.deepEqual(new Set(selected.map(row => row.id)), new Set([jobs[0].id, jobs[3].id]));
+      assert.deepEqual(await db.jobs.list({ ids: [] }), []);
+      assert.deepEqual(await db.jobs.list({ ids: [jobs[0].id], worker_id: 'absent' }), []);
       const job = jobs[0];
       const claims = await Promise.all(
         ['one', 'two'].map(attempt_id =>

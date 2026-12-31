@@ -26,6 +26,8 @@
         "cron/**/*.ts",
         "src/paths.ts",
         "src/utils/basic.ts",
+        "src/utils/tableSort.ts",
+        "src/server/folderSizes.ts",
         "src/utils/sharedAbortableRequest.ts",
         "src/utils/authSession.ts",
         "src/utils/fluxGuidancePolicy.ts",

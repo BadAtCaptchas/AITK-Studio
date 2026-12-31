@@ -17,6 +17,8 @@ import useGPUInfo from '@/hooks/useGPUInfo';
 import useJobLog from '@/hooks/useJobLog';
 import useJob from '@/hooks/useJob';
 import useJobsList from '@/hooks/useJobsList';
+import useJobSizes from '@/hooks/useJobSizes';
+import { formatJobBytes, sortRows } from '@/utils/tableSort';
 import useQueueList from '@/hooks/useQueueList';
 import useWorkers from '@/hooks/useWorkers';
 import useHydrated from '@/hooks/useHydrated';
@@ -88,12 +90,13 @@ function formatDate(value: Job['updated_at']): string {
     ? date.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     : 'Unavailable';
 }
-function sortJobs(jobs: Job[], sort: QueueSort): Job[] {
-  return [...jobs].sort((a, b) =>
-    sort === 'name'
-      ? a.name.localeCompare(b.name)
-      : (new Date(a.updated_at).getTime() - new Date(b.updated_at).getTime()) * (sort === 'oldest' ? 1 : -1),
-  );
+function sortJobs(jobs: Job[], sort: QueueSort, sizes: Record<string, number | null>): Job[] {
+  if (sort === 'name') return sortRows(jobs, displayName, 'asc');
+  if (sort === 'size-largest' || sort === 'size-smallest')
+    return sortRows(jobs, job => job.worker_id === 'local' ? sizes[job.id] : null, sort === 'size-largest' ? 'desc' : 'asc');
+  if (sort === 'steps') return sortRows(jobs, job => job.job_type === 'train' ? job.step : null, 'desc');
+  if (sort === 'status') return sortRows(jobs, job => job.status, 'asc');
+  return sortRows(jobs, job => new Date(job.updated_at).getTime(), sort === 'oldest' ? 'asc' : 'desc');
 }
 function orderedGroup(group: JobGroup, pending: PendingReorder | null): JobGroup {
   if (!pending || pending.laneKey !== laneKey(group.workerID, group.gpuIDs)) return group;
@@ -184,7 +187,7 @@ function ColumnHeadings() {
       <span>Name / position</span>
       <span>State</span>
       <span data-queue-steps-heading>Steps / progress</span>
-      <span>Updated</span>
+      <span>Updated / size</span>
       <span>Actions</span>
     </div>
   );
@@ -192,6 +195,7 @@ function ColumnHeadings() {
 
 function JobRow({
   job,
+  size,
   selected,
   queuePosition,
   canDrag,
@@ -205,6 +209,7 @@ function JobRow({
   onDragEnd,
 }: {
   job: Job;
+  size?: number | null;
   selected: boolean;
   queuePosition?: number;
   canDrag?: boolean;
@@ -284,7 +289,12 @@ function JobRow({
         {total ? `${job.step.toLocaleString()} / ${total.toLocaleString()}` : `Step ${job.step.toLocaleString()}`}
         {total ? <ProgressBar value={progress(job)} className="mt-1.5" /> : null}
       </div>
-      <span className="text-xs tabular-nums text-gray-500">{formatDate(job.updated_at)}</span>
+      <div className="min-w-0 text-xs tabular-nums text-gray-500">
+        <span>{formatDate(job.updated_at)}</span>
+        <div className="mt-1 text-gray-400" data-queue-size title={job.worker_id !== 'local' ? 'Remote disk size not available' : size === null ? 'Local folder missing or unreadable' : size === undefined ? 'Local size not yet available' : 'Cached local output bytes'}>
+          {job.worker_id === 'local' && typeof size === 'number' ? formatJobBytes(size) : job.worker_id === 'local' && size === undefined ? '…' : '—'}
+        </div>
+      </div>
       <div
         className="col-span-2 flex items-center gap-1 lg:col-span-1"
         onClick={event => event.stopPropagation()}
@@ -427,6 +437,7 @@ export default function QueueWorkbench({ filterText, emptyAction, focusGpuIDs, o
     view: activeTab,
     reloadInterval: 5000,
   });
+  const sizes = useJobSizes(jobs, true);
   const { queues, status: queueStatus, freshness: queueFreshness, refreshQueues } = useQueueList(5000);
   const { gpuList, isGPUInfoLoaded } = useGPUInfo();
   const { workers, status: workerStatus, refreshWorkers } = useWorkers();
@@ -529,10 +540,9 @@ export default function QueueWorkbench({ filterText, emptyAction, focusGpuIDs, o
     setReorderError('Queue changed while you were arranging jobs. Review the current order and try again.');
   }
   const selectedJob = filteredJobs.find(job => job.id === selectedJobID) || null;
-  const history = sortJobs(
-    filteredJobs.filter(job => !activeStatuses.has(job.status)),
-    sort,
-  );
+  const history = useMemo(() => sortJobs(
+    filteredJobs.filter(job => !activeStatuses.has(job.status)), sort, sizes,
+  ), [filteredJobs, sort, sizes]);
   const visibleJobs =
     activeTab === 'history' || activeTab === 'failed'
       ? history
@@ -677,8 +687,13 @@ export default function QueueWorkbench({ filterText, emptyAction, focusGpuIDs, o
                   <option value="newest">Newest</option>
                   <option value="oldest">Oldest</option>
                   <option value="name">Name</option>
+                  <option value="size-largest">Local size: largest</option>
+                  <option value="size-smallest">Local size: smallest</option>
+                  <option value="steps">Steps: highest</option>
+                  <option value="status">Status</option>
                 </select>
               </label>
+              {hasMore && <span className="text-xs text-gray-500">Sorts loaded history</span>}
               <button
                 type="button"
                 className="operator-icon-button h-8 w-8"
@@ -731,6 +746,7 @@ export default function QueueWorkbench({ filterText, emptyAction, focusGpuIDs, o
                         <JobRow
                           key={job.id}
                           job={job}
+                          size={sizes[job.id]}
                           selected={job.id === selectedJobID}
                           tabIndex={tabStopID === job.id ? 0 : -1}
                           queuePosition={
@@ -826,6 +842,7 @@ export default function QueueWorkbench({ filterText, emptyAction, focusGpuIDs, o
                 <JobRow
                   key={job.id}
                   job={job}
+                  size={sizes[job.id]}
                   selected={job.id === selectedJobID}
                   tabIndex={tabStopID === job.id ? 0 : -1}
                   onSelect={setSelectedJobID}

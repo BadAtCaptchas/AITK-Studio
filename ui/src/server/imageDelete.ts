@@ -7,6 +7,7 @@ import {
   captionSidecarPath,
 } from './captionFiles';
 import { DATASET_MEDIA_EXTENSIONS } from './datasetImages';
+import { clearFolderSizeForFile } from './folderSizes';
 import { invalidateDatasetListingForPath } from './datasetListing';
 import {
   DatasetMutationPathError,
@@ -188,6 +189,7 @@ export async function deletePlainImagePaths(
         await deleteSampleLayers(resolved.canonicalPath);
         await deleteSampleMetadata(resolved.canonicalPath);
         await fsp.unlink(resolved.canonicalPath);
+        if (item.scope === 'training') clearFolderSizeForFile(resolved.canonicalPath);
       }
       const extension = path.extname(resolved.canonicalPath).toLowerCase();
       if (!DATASET_TEXT_CAPTION_EXTENSIONS.includes(extension)) {

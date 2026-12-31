@@ -135,10 +135,11 @@ class TIPSv2LocalModelTest(unittest.TestCase):
 
 class TIPSv2VisionLoaderTest(unittest.TestCase):
     @staticmethod
-    def state(vision_fn="vit_base", patch_size=14, img_size=448):
+    def state(vision_fn="vit_base", patch_size=14, img_size=448, ffn_layer="mlp"):
         with torch.device("meta"):
             return tipsv2.TIPSv2VisionModel({
                 "vision_fn": vision_fn, "patch_size": patch_size, "img_size": img_size,
+                "ffn_layer": ffn_layer,
             }).state_dict()
 
     def test_supported_architectures_infer_all_shapes_without_config_download(self):
@@ -160,6 +161,32 @@ class TIPSv2VisionLoaderTest(unittest.TestCase):
                 self.assertEqual(model.dtype, torch.float16)
                 self.assertEqual(model.device.type, "meta")
 
+    def test_giant_swiglu_meta_and_strict_local_file(self):
+        state = self.state("vit_giant2", ffn_layer="swiglu")
+        self.assertEqual(state["vision_encoder.blocks.0.mlp.w12.weight"].shape, (8192, 1536))
+        self.assertEqual(state["vision_encoder.blocks.39.mlp.w3.weight"].shape, (1536, 4096))
+        with mock.patch("huggingface_hub.hf_hub_download") as download, \
+             mock.patch("safetensors.torch.load_file", return_value=state) as load, torch.device("meta"):
+            model = tipsv2.TIPSv2VisionModel.from_pretrained("local.safetensors", device="meta")
+        download.assert_not_called()
+        load.assert_called_once_with("local.safetensors")
+        self.assertEqual(model.vision_config.num_hidden_layers, 40)
+        self.assertEqual(model.config["ffn_layer"], "swiglu")
+        invalid = {**state}
+        del invalid["vision_encoder.blocks.39.mlp.w3.weight"]
+        with mock.patch("safetensors.torch.load_file", return_value=invalid), self.assertRaisesRegex(ValueError, "missing"):
+            tipsv2.TIPSv2VisionModel.from_pretrained("local.safetensors")
+
+    def test_swiglu_cpu_math_and_gradients(self):
+        layer = tipsv2.SwiGLU(6, hidden_features=24, out_features=4)
+        pixels = torch.randn(2, 3, 6, requires_grad=True)
+        gate, value = layer.w12(pixels).chunk(2, dim=-1)
+        result = layer(pixels)
+        self.assertEqual(result.shape, (2, 3, 4))
+        torch.testing.assert_close(result, layer.w3(torch.nn.functional.silu(gate) * value))
+        result.square().sum().backward()
+        self.assertTrue(torch.isfinite(pixels.grad).all())
+
     def test_local_cpu_safetensors_roundtrip_forward_and_input_gradient(self):
         torch.manual_seed(19)
         config = {"vision_fn": "vit_base", "patch_size": 2, "img_size": 4}
@@ -172,8 +199,8 @@ class TIPSv2VisionLoaderTest(unittest.TestCase):
             save_file(model.state_dict(), path)
             del model
             with mock.patch("huggingface_hub.hf_hub_download", return_value=path) as download:
-                loaded = tipsv2.TIPSv2VisionModel.from_pretrained("fixture/local", cache_dir=folder)
-            download.assert_called_once_with("fixture/local", "model.safetensors", cache_dir=folder)
+                loaded = tipsv2.TIPSv2VisionModel.from_pretrained(path, cache_dir=folder)
+            download.assert_not_called()
             self.assertEqual(loaded.config, config)
             self.assertEqual(loaded.device.type, "cpu")
             self.assertEqual(loaded.dtype, torch.float32)

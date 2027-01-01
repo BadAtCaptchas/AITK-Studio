@@ -64,6 +64,22 @@ test(
       assert.ok(await db.runtime.compareAndSwap('fixture', null, { phase: 'accepted' }));
       await disconnectDb();
       assert.deepEqual((await db.runtime.get('fixture')).value, { phase: 'accepted' });
+      // Same attempt/status predicate as the Stop route; a replaced attempt
+      // must not receive a delayed stop command.
+      const stopping = await db.jobs.updateIf(job.id, {
+        attempt_id: winner.attempt_id, status: 'starting',
+      }, { status: 'stopping', stop: true, return_to_queue: false });
+      assert.equal(stopping.status, 'stopping');
+      assert.equal(stopping.stop, true);
+      assert.equal((await observer.db(databaseName).collection('jobs').findOne({ id: job.id })).stop, true);
+      await db.jobs.update(job.id, { attempt_id: 'replacement', status: 'running', stop: false });
+      assert.equal(await db.jobs.updateIf(job.id, {
+        attempt_id: winner.attempt_id, status: 'running',
+      }, { status: 'stopping', stop: true }), null);
+      const replacement = await db.jobs.findById(job.id);
+      assert.equal(replacement.attempt_id, 'replacement');
+      assert.equal(replacement.status, 'running');
+      assert.equal(replacement.stop, false);
     } finally {
       await disconnectDb();
       await observer.db(databaseName).dropDatabase();

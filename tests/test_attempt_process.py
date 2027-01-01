@@ -3,12 +3,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from toolkit.ui_database import UIJobStore
+from toolkit.ui_job_status import UIJobStatus
 from toolkit.attempt_process import register_attempt_process, stop_owned_process
 
 
@@ -169,6 +171,59 @@ class AttemptOwnershipTests(unittest.TestCase):
         register_attempt_process()
         UIJobStore('job', self.filename).update_status('completed')
         self.assertEqual(self.row()['pid'], os.getpid())
+
+    def test_stop_watcher_observes_committed_controls_and_retires_replaced_attempt(self):
+        with closing(sqlite3.connect(self.filename)) as db:
+            self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+            for replacement in (False, True):
+                with self.subTest(replacement=replacement):
+                    db.execute("UPDATE Job SET attempt_id='attempt-a', status='running', stop=0, return_to_queue=0")
+                    db.commit()
+                    watcher = UIJobStatus(self.filename)
+                    read_old_state = threading.Event()
+                    stopped = threading.Event()
+                    reasons = []
+                    original_should_stop = watcher.should_stop
+
+                    def observe_stop():
+                        result = original_should_stop()
+                        if not result:
+                            read_old_state.set()
+                        return result
+
+                    def on_stop(reason):
+                        reasons.append(reason)
+                        stopped.set()
+
+                    try:
+                        db.execute('BEGIN IMMEDIATE')
+                        if replacement:
+                            db.execute("UPDATE Job SET attempt_id='attempt-b' WHERE id='job'")
+                        else:
+                            db.execute("UPDATE Job SET status='stopping', stop=1 WHERE id='job'")
+                        # WAL readers must see the old state until the write commits.
+                        with patch.object(watcher, 'should_stop', side_effect=observe_stop):
+                            watcher.start_stop_watcher(on_stop, interval_sec=0.01)
+                            self.assertTrue(read_old_state.wait(5))
+                            self.assertFalse(stopped.is_set())
+                            db.commit()
+                            self.assertTrue(stopped.wait(5))
+                        self.assertEqual(reasons, ['stopped'])
+                        if replacement:
+                            with patch.dict(os.environ, {'AITK_ATTEMPT_ID': 'attempt-b'}):
+                                new_owner = UIJobStore('job', self.filename)
+                                try:
+                                    self.assertFalse(new_owner.should_stop())
+                                finally:
+                                    new_owner.close()
+                            with patch('toolkit.attempt_process.psutil.Process') as process:
+                                self.assertFalse(stop_owned_process('job', 'attempt-a', 123, 1))
+                                process.assert_not_called()
+                            self.assertEqual(self.row()['status'], 'running')
+                    finally:
+                        if db.in_transaction:
+                            db.rollback()
+                        watcher.close()
 
     def test_stop_refuses_mismatched_birth_without_signaling(self):
         register_attempt_process()
